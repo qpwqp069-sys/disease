@@ -30,6 +30,7 @@ import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.Mth;
+import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.phys.Vec3;
 
 public class DiseasesClient implements ClientModInitializer {
@@ -120,9 +121,22 @@ public class DiseasesClient implements ClientModInitializer {
             StutterTracker.ids = java.util.Set.of();
             StutterTracker.currentSender = null;
             bannerTicks = 0;
+            bannerTitle = "";
             panicking = false;
             panicBeatTicks = 0;
             panicPulse = 0;
+            seizureTicks = 0;
+            sleepTicks = 0;
+            feverTicks = 0;
+            spasmCooldown = 100;
+            schizoCooldown = 400;
+            epilepsyCooldown = 2400;
+            narcoCooldown = 2400;
+            hiccupCooldown = 400;
+            paranoiaCooldown = 1500;
+            feverCooldown = 900;
+            tickAge = 0;
+            lastDeaf = false;
             client.execute(() -> updateDeafness(client));
         });
 
@@ -343,7 +357,7 @@ public class DiseasesClient implements ClientModInitializer {
         graphics.pose().scale(s, s);
         AlexiaScrambler.exempt = true;
         try {
-            drawHud(graphics, mc.font, s);
+            drawHud(graphics, mc, mc.font, s);
         } finally {
             AlexiaScrambler.exempt = false;
             graphics.pose().popMatrix();
@@ -422,7 +436,7 @@ public class DiseasesClient implements ClientModInitializer {
         }
     }
 
-    private static void drawHud(GuiGraphics graphics, Font font, float s) {
+    private static void drawHud(GuiGraphics graphics, Minecraft mc, Font font, float s) {
         List<Disease> list = diseases;
         int virtualW = (int) (graphics.guiWidth() / s);
         int virtualH = (int) ((graphics.guiHeight() - 60) / s);
@@ -457,15 +471,28 @@ public class DiseasesClient implements ClientModInitializer {
             graphics.drawString(font, list.get(i).title, x + 7, y, 0xFFFF7777, true);
         }
 
-        // ----- Справа сверху: панель с таймерами -----
+        // ----- Справа сверху: панель с таймерами (сдвигается ниже, если активны иконки эффектов) -----
+        int effectBottom = 0;
+        if (mc.player != null) {
+            for (MobEffectInstance inst : mc.player.getActiveEffects()) {
+                if (inst.showIcon()) {
+                    int rowBottom = inst.getEffect().value().isBeneficial() ? 28 : 54;
+                    effectBottom = Math.max(effectBottom, rowBottom);
+                }
+            }
+            if (effectBottom > 0 && mc.isDemo()) {
+                effectBottom += 15;
+            }
+        }
+        int ry1 = Math.max(4, (int) Math.ceil(effectBottom / s));
         String next = ticksToNext < 0 ? "Все болезни получены" : "Новая болезнь через " + formatTime(ticksToNext);
         String reset = "Сброс болезней через " + String.format(Locale.ROOT, "%.1f", ticksToReset / 24000.0) + " дн.";
         int rw = Math.max(font.width(next), font.width(reset)) + 12;
         int rx2 = virtualW - 4;
         int rx1 = rx2 - rw;
-        panel(graphics, rx1, 4, rx2, 36);
-        graphics.drawString(font, next, rx1 + 6, 9, 0xFFFFAA00, true);
-        graphics.drawString(font, reset, rx1 + 6, 22, 0xFFAAAAAA, true);
+        panel(graphics, rx1, ry1, rx2, ry1 + 32);
+        graphics.drawString(font, next, rx1 + 6, ry1 + 5, 0xFFFFAA00, true);
+        graphics.drawString(font, reset, rx1 + 6, ry1 + 18, 0xFFAAAAAA, true);
     }
 
     private static String formatTime(int ticks) {

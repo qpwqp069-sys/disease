@@ -60,6 +60,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageType;
+import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.EntityReference;
@@ -69,6 +70,7 @@ import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.animal.bee.Bee;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.LevelResource;
 
@@ -177,12 +179,7 @@ public final class DiseaseManager {
 
         ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, newPlayer, alive) -> {
             PlayerState st = state(newPlayer);
-            st.task = null;
-            st.sprintTicks = 0;
-            st.weakSprintTicks = 0;
-            st.dropCooldown = 0;
-            st.exposureWater = st.exposureTight = st.exposureHeight = st.exposureFlowers = st.exposureSun = 0;
-            st.panicking = false;
+            resetTransientState(st);
             st.ocdCooldown = roll(OCD_MIN, OCD_MAX);
             syncAttributes(newPlayer, st);
             sync(newPlayer);
@@ -217,6 +214,11 @@ public final class DiseaseManager {
 
     // ===== Основной тик =====
     private static void tick(MinecraftServer server) {
+        List<ServerPlayer> players = server.getPlayerList().getPlayers();
+        if (players.isEmpty()) {
+            return;
+        }
+
         tickCounter++;
         sinceReset++;
         if (sinceReset >= RESET_TICKS) {
@@ -226,12 +228,12 @@ public final class DiseaseManager {
         // Общий таймер: новая болезнь выдаётся ВСЕМ игрокам одновременно
         if (--globalTimer <= 0) {
             globalTimer = roll(MIN_INTERVAL, MAX_INTERVAL);
-            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            for (ServerPlayer p : players) {
                 giveRandom(p);
             }
         }
 
-        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+        for (ServerPlayer p : players) {
             if (!p.isAlive()) {
                 continue;
             }
@@ -346,15 +348,46 @@ public final class DiseaseManager {
         return grant(p, free.get(ThreadLocalRandom.current().nextInt(free.size())));
     }
 
-    private static void clearDiseases(ServerPlayer p) {
-        PlayerState st = state(p);
-        st.diseases.clear();
+    private static void resetTransientState(PlayerState st) {
         st.task = null;
         st.sprintTicks = 0;
         st.weakSprintTicks = 0;
         st.dropCooldown = 0;
+        resetPhobiaExposure(st);
+    }
+
+    private static void resetPhobiaExposure(PlayerState st) {
         st.exposureWater = st.exposureTight = st.exposureHeight = st.exposureFlowers = st.exposureSun = 0;
         st.panicking = false;
+    }
+
+    private static void afterDiseaseRemoved(ServerPlayer p, PlayerState st, Disease removed) {
+        if (removed == Disease.OCD) {
+            st.task = null;
+        }
+        if (removed == Disease.ASTHMA) {
+            st.sprintTicks = 0;
+        }
+        if (removed == Disease.WEAK_HANDS) {
+            st.weakSprintTicks = 0;
+            st.dropCooldown = 0;
+        }
+        resetPhobiaExposure(st);
+        removeDiseaseEffects(p);
+        syncAttributes(p, st);
+        sync(p);
+        if (removed == Disease.NO_LEFT_HAND) {
+            broadcastArmless(((ServerLevel) p.level()).getServer());
+        }
+        if (removed == Disease.STUTTER) {
+            broadcastStutter(((ServerLevel) p.level()).getServer());
+        }
+    }
+
+    private static void clearDiseases(ServerPlayer p) {
+        PlayerState st = state(p);
+        st.diseases.clear();
+        resetTransientState(st);
         removeDiseaseEffects(p);
         syncAttributes(p, st);
         sync(p);
@@ -382,16 +415,26 @@ public final class DiseaseManager {
         }
     }
 
+    /** В креативе/спектаторе снимаем только скрытые эффекты мода (без иконки), не трогая /effect и зелья. */
+    private static void clearModHiddenEffects(ServerPlayer p) {
+        removeIfHidden(p, MobEffects.BLINDNESS);
+        removeIfHidden(p, MobEffects.HUNGER);
+        removeIfHidden(p, MobEffects.DARKNESS);
+        removeIfHidden(p, MobEffects.POISON);
+    }
+
+    private static void removeIfHidden(ServerPlayer p, Holder<MobEffect> effect) {
+        MobEffectInstance inst = p.getEffect(effect);
+        if (inst != null && !inst.showIcon()) {
+            p.removeEffect(effect);
+        }
+    }
+
     private static void resetAll(MinecraftServer server) {
         sinceReset = 0;
         for (PlayerState st : STATES.values()) {
             st.diseases.clear();
-            st.task = null;
-            st.sprintTicks = 0;
-            st.weakSprintTicks = 0;
-            st.dropCooldown = 0;
-            st.exposureWater = st.exposureTight = st.exposureHeight = st.exposureFlowers = st.exposureSun = 0;
-            st.panicking = false;
+            resetTransientState(st);
         }
         for (ServerPlayer p : server.getPlayerList().getPlayers()) {
             removeDiseaseEffects(p);
@@ -420,28 +463,41 @@ public final class DiseaseManager {
     }
 
     private static void syncAttributes(ServerPlayer p, PlayerState st) {
+        boolean active = !p.isCreative() && !p.isSpectator();
         syncModifier(p, Attributes.SCALE, DWARF_ID, -0.25, AttributeModifier.Operation.ADD_VALUE,
-                st.has(Disease.DWARFISM));
+                active && st.has(Disease.DWARFISM));
         syncModifier(p, Attributes.MAX_HEALTH, ANEMIA_ID, -4.0, AttributeModifier.Operation.ADD_VALUE,
-                st.has(Disease.ANEMIA));
+                active && st.has(Disease.ANEMIA));
         syncModifier(p, Attributes.SCALE, GIANT_ID, 0.3, AttributeModifier.Operation.ADD_VALUE,
-                st.has(Disease.GIGANTISM));
+                active && st.has(Disease.GIGANTISM));
         syncModifier(p, Attributes.MOVEMENT_SPEED, LIMP_ID, -0.33, AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL,
-                st.has(Disease.LIMP));
+                active && st.has(Disease.LIMP));
         syncModifier(p, Attributes.BLOCK_INTERACTION_RANGE, SHORT_ARMS_BLOCK_ID, -2.0, AttributeModifier.Operation.ADD_VALUE,
-                st.has(Disease.SHORT_ARMS));
+                active && st.has(Disease.SHORT_ARMS));
         syncModifier(p, Attributes.ENTITY_INTERACTION_RANGE, SHORT_ARMS_ENTITY_ID, -1.5, AttributeModifier.Operation.ADD_VALUE,
-                st.has(Disease.SHORT_ARMS));
+                active && st.has(Disease.SHORT_ARMS));
         syncModifier(p, Attributes.BLOCK_BREAK_SPEED, MUSCLE_WEAK_BREAK_ID, -0.5, AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL,
-                st.has(Disease.MUSCLE_WEAKNESS));
+                active && st.has(Disease.MUSCLE_WEAKNESS));
         syncModifier(p, Attributes.MAX_HEALTH, HEART_DISEASE_ID, -6.0, AttributeModifier.Operation.ADD_VALUE,
-                st.has(Disease.HEART_DISEASE));
+                active && st.has(Disease.HEART_DISEASE));
     }
 
     // ===== Эффекты болезней (серверные) =====
     private static void applyEffects(ServerPlayer p, PlayerState st) {
-        // Болезни не действуют в креативе и спектаторе
+        // Болезни не действуют в креативе и спектаторе: гасим панику, атрибуты и скрытые дебаффы.
         if (p.isCreative() || p.isSpectator()) {
+            boolean wasPanicking = st.panicking;
+            st.sprintTicks = 0;
+            st.weakSprintTicks = 0;
+            st.dropCooldown = 0;
+            resetPhobiaExposure(st);
+            if (wasPanicking) {
+                sync(p);
+            }
+            if (p.tickCount % 10 == 0) {
+                syncAttributes(p, st);
+                clearModHiddenEffects(p);
+            }
             return;
         }
 
@@ -527,20 +583,18 @@ public final class DiseaseManager {
         // Фобии и аллергия (темнота, а при долгом пребывании - урон)
         applyFears(p, st);
 
-        // Гемофилия: периодически открывается кровотечение
-        if (st.has(Disease.HEMOPHILIA) && p.tickCount % 2400 == 0) {
+        // Гемофилия: периодически открывается кровотечение (не на тике 0 при входе)
+        if (st.has(Disease.HEMOPHILIA) && p.tickCount > 0 && p.tickCount % 2400 == 0) {
             p.addEffect(new MobEffectInstance(MobEffects.POISON, 60, 0, false, false, false));
             p.displayClientMessage(
                     Component.literal("Открылось кровотечение!").withStyle(ChatFormatting.DARK_RED), true);
         }
 
-        // Анемия: слабость и периодическая темнота в глазах
-        if (st.has(Disease.ANEMIA)) {
-            if (p.tickCount % 800 == 0) {
-                p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 80, 0, false, false, false));
-                p.displayClientMessage(
-                        Component.literal("Темнеет в глазах...").withStyle(ChatFormatting.GRAY), true);
-            }
+        // Анемия: слабость и периодическая темнота в глазах (не на тике 0 при входе)
+        if (st.has(Disease.ANEMIA) && p.tickCount > 0 && p.tickCount % 800 == 0) {
+            p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 80, 0, false, false, false));
+            p.displayClientMessage(
+                    Component.literal("Темнеет в глазах...").withStyle(ChatFormatting.GRAY), true);
         }
 
     }
@@ -550,15 +604,6 @@ public final class DiseaseManager {
      * а если остаться дольше PANIC_AFTER секунд - начинается паническая атака с уроном и сердцебиением.
      */
     private static void applyFears(ServerPlayer p, PlayerState st) {
-        if (p.isCreative() || p.isSpectator()) {
-            st.exposureWater = st.exposureTight = st.exposureHeight = st.exposureFlowers = st.exposureSun = 0;
-            if (st.panicking) {
-                st.panicking = false;
-                sync(p); // гасим сердцебиение/виньетку на клиенте
-            }
-            return;
-        }
-
         if (p.tickCount % 20 != 0) {
             return;
         }
@@ -643,7 +688,7 @@ public final class DiseaseManager {
 
     /** Шанс выронить предмет из главной руки при «Слабых руках» с откатом 15–20 секунд. */
     private static void tryWeakHandsDrop(ServerPlayer p, int chancePercent) {
-        if (p.isSpectator() || !p.isAlive()) {
+        if (p.isCreative() || p.isSpectator() || !p.isAlive()) {
             return;
         }
         PlayerState st = state(p);
@@ -707,26 +752,7 @@ public final class DiseaseManager {
         List<Disease> owned = new ArrayList<>(st.diseases);
         Disease cured = owned.get(ThreadLocalRandom.current().nextInt(owned.size()));
         st.diseases.remove(cured);
-
-        if (cured == Disease.OCD) {
-            st.task = null;
-        }
-        if (cured == Disease.WEAK_HANDS) {
-            st.weakSprintTicks = 0;
-            st.dropCooldown = 0;
-        }
-        st.exposureWater = st.exposureTight = st.exposureHeight = st.exposureFlowers = st.exposureSun = 0;
-        st.panicking = false;
-
-        removeDiseaseEffects(p);
-        syncAttributes(p, st);
-        sync(p);
-        if (cured == Disease.NO_LEFT_HAND) {
-            broadcastArmless(((ServerLevel) p.level()).getServer());
-        }
-        if (cured == Disease.STUTTER) {
-            broadcastStutter(((ServerLevel) p.level()).getServer());
-        }
+        afterDiseaseRemoved(p, st, cured);
 
         p.sendSystemMessage(Component.literal("Зачарованное золотое яблоко вылечило: ")
                 .withStyle(ChatFormatting.GREEN)
@@ -737,7 +763,7 @@ public final class DiseaseManager {
     public static void broadcastArmless(MinecraftServer server) {
         List<Integer> ids = new ArrayList<>();
         for (ServerPlayer q : server.getPlayerList().getPlayers()) {
-            if (state(q).has(Disease.NO_LEFT_HAND)) {
+            if (!q.isCreative() && !q.isSpectator() && state(q).has(Disease.NO_LEFT_HAND)) {
                 ids.add(q.getId());
             }
         }
@@ -827,7 +853,7 @@ public final class DiseaseManager {
     /** Заикание: к части слов добавляется повтор первой буквы. */
     public static String stutter(String text) {
         if (text == null || text.isEmpty()) {
-            return text == null ? "" : "";
+            return "";
         }
         ThreadLocalRandom rnd = ThreadLocalRandom.current();
         StringBuilder sb = new StringBuilder();
@@ -849,22 +875,51 @@ public final class DiseaseManager {
         return sb.toString();
     }
 
-    /** Есть ли рядом (в 2 блоках) обрыв глубиной 9+ блоков. Вода, лава и растения не считаются "полом". */
-    private static boolean nearDrop(ServerPlayer p) {
-        BlockPos base = p.blockPosition();
-        int[][] dirs = {{2, 0}, {-2, 0}, {0, 2}, {0, -2}};
-        for (int[] d : dirs) {
-            BlockPos pos = base.offset(d[0], 0, d[1]);
-            int air = 0;
-            for (int i = 1; i <= 10; i++) {
-                BlockState bs = p.level().getBlockState(pos.below(i));
-                if (bs.isAir() || !bs.blocksMotion() || !bs.getFluidState().isEmpty()) {
-                    air++;
-                } else {
-                    break;
-                }
+    private static boolean isOpenAt(Level lvl, BlockPos pos) {
+        BlockState bs = lvl.getBlockState(pos);
+        return bs.isAir() || !bs.blocksMotion() || bs.getCollisionShape(lvl, pos).isEmpty();
+    }
+
+    private static boolean isWallBlocking(Level lvl, BlockPos step) {
+        return !isOpenAt(lvl, step) && !isOpenAt(lvl, step.above());
+    }
+
+    private static boolean hasDropAt(Level lvl, BlockPos pos) {
+        if (!isOpenAt(lvl, pos)) {
+            return false;
+        }
+        int air = 0;
+        for (int i = 1; i <= 10; i++) {
+            BlockState bs = lvl.getBlockState(pos.below(i));
+            if (bs.isAir() || !bs.blocksMotion() || !bs.getFluidState().isEmpty()) {
+                air++;
+            } else {
+                break;
             }
-            if (air >= 9) {
+        }
+        return air >= 9;
+    }
+
+    /** Есть ли рядом (1–2 блока без глухой стены между игроком и краем) обрыв глубиной 9+ блоков. Вода, лава и растения не считаются "полом". */
+    private static boolean nearDrop(ServerPlayer p) {
+        Level lvl = p.level();
+        BlockPos base = p.blockPosition();
+        int[][] cardinals = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        for (int[] d : cardinals) {
+            BlockPos step1 = base.offset(d[0], 0, d[1]);
+            if (hasDropAt(lvl, step1)) {
+                return true;
+            }
+            if (!isWallBlocking(lvl, step1) && hasDropAt(lvl, base.offset(d[0] * 2, 0, d[1] * 2))) {
+                return true;
+            }
+        }
+        int[][] diagonals = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+        for (int[] d : diagonals) {
+            if (isWallBlocking(lvl, base.offset(d[0], 0, 0)) && isWallBlocking(lvl, base.offset(0, 0, d[1]))) {
+                continue;
+            }
+            if (hasDropAt(lvl, base.offset(d[0], 0, d[1]))) {
                 return true;
             }
         }
@@ -1235,24 +1290,7 @@ public final class DiseaseManager {
                                                         : "У " + target.getScoreboardName() + " нет этой болезни."));
                                                 return 0;
                                             }
-                                            if (d == Disease.OCD) {
-                                                st.task = null;
-                                            }
-                                            if (d == Disease.WEAK_HANDS) {
-                                                st.weakSprintTicks = 0;
-                                                st.dropCooldown = 0;
-                                            }
-                                            st.exposureWater = st.exposureTight = st.exposureHeight = st.exposureFlowers = st.exposureSun = 0;
-                                            st.panicking = false;
-                                            removeDiseaseEffects(target);
-                                            syncAttributes(target, st);
-                                            sync(target);
-                                            if (d == Disease.NO_LEFT_HAND) {
-                                                broadcastArmless(((ServerLevel) target.level()).getServer());
-                                            }
-                                            if (d == Disease.STUTTER) {
-                                                broadcastStutter(((ServerLevel) target.level()).getServer());
-                                            }
+                                            afterDiseaseRemoved(target, st, d);
                                             if (self) {
                                                 ctx.getSource().sendSuccess(
                                                         () -> Component.literal("Болезнь снята: " + d.title), false);

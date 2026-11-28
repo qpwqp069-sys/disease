@@ -2,11 +2,11 @@
 
 [![Minecraft](https://img.shields.io/badge/Minecraft-1.21.11-brightgreen.svg)](https://minecraft.net/)
 [![Fabric](https://img.shields.io/badge/Fabric-0.20.1+-blue.svg)](https://fabricmc.net/)
-[![Mod Version](https://img.shields.io/badge/Version-1.3.4_Bugfixes-orange.svg)](https://github.com/qpwqp069-sys/disease/releases/tag/v1.3.4)
+[![Mod Version](https://img.shields.io/badge/Version-1.3.5_Bugfixes-orange.svg)](https://github.com/qpwqp069-sys/disease/releases/tag/v1.3.5)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-> 📥 **[Скачать готовый мод: diseaseRebalance-1.3.4.jar](https://github.com/qpwqp069-sys/disease/releases/download/v1.3.4/diseaseRebalance-1.3.4.jar)**  
-> 📦 **[Страница релиза v1.3.4](https://github.com/qpwqp069-sys/disease/releases/tag/v1.3.4)**
+> 📥 **[Скачать готовый мод: diseaseRebalance-1.3.5.jar](https://github.com/qpwqp069-sys/disease/releases/download/v1.3.5/diseaseRebalance-1.3.5.jar)**  
+> 📦 **[Страница релиза v1.3.5](https://github.com/qpwqp069-sys/disease/releases/tag/v1.3.5)**
 
 Независимый мод для **Minecraft 1.21.11 (Fabric)**, написанный с нуля.  
 Вдохновлён концепцией с канала ютубера **leafxup** (все игровые механики, сетевая синхронизация, звуковой движок и шейдерные эффекты разработаны полностью самостоятельно).
@@ -15,11 +15,11 @@
 
 ---
 
-## Основные особенности версии 1.3.0 Rebalance
+## Основные особенности (1.3.5)
 
 - **38 разнообразных болезней:** от физических недугов (слепота, астма, переломы) до фобий (аквафобия, гелиофобия, клаустрофобия), психологических состояний (шизофрения, паранойя, ОКР) и мемных механик («Неуважение к пчёлам»).
 - **Матрица взаимоисключений (`isCompatible`):** несовместимые болезни (например, карликовость и гигантизм, алексия и дислексия, анемия и порок сердца) не могут выпасть одному игроку одновременно.
-- **Умная пауза:** дебаффы не мешают при работе в инвентаре, сундуках, верстаках и меню паузы.
+- **Пауза и хардкор:** при открытом инвентаре или сундуке не срабатывают тряски и судороги камеры, однако Алексия и Дислексия намеренно продолжают перемешивать текст даже в меню и настройках.
 - **Свои звуки и визуал:** кастомные звуки икоты (`hiccup.ogg`), процедурный стук сердца (`heartbeat.ogg`) при панических атаках, пульсирующая виньетка и покачивание камеры.
 - **Информативный HUD:** список активных болезней в левом верхнем углу и таймеры до следующей болезни / 5-дневного сброса в правом верхнем углу экрана.
 - **Кастомные сообщения о смерти:** отдельные причины гибели от панических атак, остеопороза, аллергии и невыполненных заданий ОКР.
@@ -107,7 +107,7 @@
 - **Java**: 21+
 
 ### Установка:
-1. Скачайте файл **`diseaseRebalance-1.3.0.jar`** со страницы [Releases](https://github.com/qpwqp069-sys/disease/releases/tag/v1.3.0-rebalance).
+1. Скачайте файл **`diseaseRebalance-1.3.5.jar`** со страницы [Releases](https://github.com/qpwqp069-sys/disease/releases/tag/v1.3.5).
 2. Поместите файл в папку `.minecraft/mods/` **на клиенте и на сервере** (при игре по сети или LAN мод должен быть установлен у всех участников).
 
 ---
@@ -125,13 +125,13 @@ $env:JAVA_HOME = "C:\Program Files\Java\jdk-25"
 ./gradlew clean build
 ```
 
-Собранный файл появится по пути: `build/libs/diseaseRebalance-1.3.0.jar`.
+Собранный файл появится по пути: `build/libs/diseaseRebalance-1.3.5.jar`.
 
 ---
 
 ## Ветки репозитория
 
-- **`main`** — основная стабильная ветка релиза **1.3.0 Rebalance**.
+- **`main`** — основная стабильная ветка актуального релиза.
 - **`vetka-fix`** — ветка для разработки, тестирования правок и экспериментов.
 
 ---

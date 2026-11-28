@@ -147,6 +147,45 @@ public class ModLogicTest {
     }
 
     @Test
+    public void testStutterPreservesNestedBodyLinksAndIgnoresDeathMessages() {
+        UUID u1 = UUID.randomUUID();
+        StutterTracker.ids = Set.of(u1);
+        StutterTracker.currentSender = u1;
+
+        Component senderComp = Component.literal("Player");
+        Style linkStyle = Style.EMPTY
+                .withColor(ChatFormatting.AQUA)
+                .withClickEvent(new ClickEvent.OpenUrl(java.net.URI.create("https://example.com")));
+        MutableComponent bodyWithLink = Component.literal("Check this link: ")
+                .append(Component.literal("open site").withStyle(linkStyle));
+
+        Component chatResult = StutterTracker.processComponent(
+                Component.translatable("chat.type.text", senderComp, bodyWithLink));
+        assertTrue(chatResult.getContents() instanceof TranslatableContents);
+        Component resultBody = (Component) ((TranslatableContents) chatResult.getContents()).getArgs()[1];
+        assertEquals(1, resultBody.getSiblings().size(), "Nested body sibling must be preserved");
+        Component resultLink = resultBody.getSiblings().get(0);
+        assertTrue(resultLink.getStyle().getClickEvent() instanceof ClickEvent.OpenUrl,
+                "OpenUrl ClickEvent inside chat body must be preserved");
+        assertEquals("https://example.com",
+                ((ClickEvent.OpenUrl) resultLink.getStyle().getClickEvent()).uri().toString());
+        assertEquals(TextColor.fromLegacyFormat(ChatFormatting.AQUA), resultLink.getStyle().getColor());
+
+        // Emote (/me) and Team chat must stutter
+        Component emoteResult = StutterTracker.processComponent(
+                Component.translatable("chat.type.emote", senderComp, Component.literal("waves loudly at everyone")));
+        assertTrue(emoteResult.getContents() instanceof TranslatableContents);
+
+        // Death message must NEVER be stuttered even if sender is stuttering
+        Component deathMsg = Component.translatable("death.attack.player", senderComp, Component.literal("ZombieKiller"));
+        Component deathResult = StutterTracker.processComponent(deathMsg);
+        assertSame(deathMsg, deathResult, "Death messages must never be modified by stutter");
+
+        StutterTracker.ids = Set.of();
+        StutterTracker.currentSender = null;
+    }
+
+    @Test
     public void testStutterSyncPayload() {
         UUID u1 = UUID.randomUUID();
         UUID u2 = UUID.randomUUID();

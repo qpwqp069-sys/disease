@@ -6,11 +6,22 @@ import java.util.concurrent.ThreadLocalRandom;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.network.chat.contents.PlainTextContents;
 import net.minecraft.network.chat.contents.TranslatableContents;
 
 public final class StutterTracker {
     public static volatile Set<UUID> ids = Set.of();
     public static volatile UUID currentSender = null;
+
+    private static final Set<String> CHAT_KEYS = Set.of(
+            "chat.type.text",
+            "chat.type.text.narrate",
+            "chat.type.emote",
+            "chat.type.announcement",
+            "commands.message.display.incoming",
+            "commands.message.display.outgoing",
+            "chat.type.team.text"
+    );
 
     private StutterTracker() {}
 
@@ -20,7 +31,7 @@ public final class StutterTracker {
 
     public static String stutter(String text) {
         if (text == null || text.isEmpty()) {
-            return text == null ? "" : "";
+            return "";
         }
         ThreadLocalRandom rnd = ThreadLocalRandom.current();
         StringBuilder sb = new StringBuilder();
@@ -49,57 +60,41 @@ public final class StutterTracker {
 
         UUID sender = currentSender;
 
-        // If message is TranslatableContents (vanilla chat format: chat.type.text, etc.)
+        // If message is TranslatableContents (chat, /me, /say, /msg, /teammsg — ignore death/advancement messages)
         if (message.getContents() instanceof TranslatableContents tc) {
             String key = tc.getKey();
-            if (!"chat.type.text".equals(key) && !"chat.type.text.narrate".equals(key)) {
+            if (!CHAT_KEYS.contains(key)) {
                 return message;
             }
             Object[] args = tc.getArgs();
-            if (sender == null && args.length >= 1 && args[0] instanceof Component senderComp) {
-                String name = senderComp.getString();
-                Minecraft mc = Minecraft.getInstance();
-                if (mc != null && mc.getConnection() != null) {
-                    var info = mc.getConnection().getPlayerInfo(name);
-                    if (info != null && isStuttering(info.getProfile().id())) {
-                        sender = info.getProfile().id();
-                    }
-                }
+            if (sender == null) {
+                sender = resolveTranslatableSender(key, args);
             }
 
-            if (sender != null && isStuttering(sender)) {
-                if (args.length >= 2) {
-                    Object[] newArgs = args.clone();
-                    int targetIndex = newArgs.length - 1;
-                    if (newArgs[targetIndex] instanceof Component contentComp) {
-                        newArgs[targetIndex] = Component.literal(stutter(contentComp.getString()))
-                                .withStyle(contentComp.getStyle());
-                    } else if (newArgs[targetIndex] instanceof String contentStr) {
-                        newArgs[targetIndex] = stutter(contentStr);
-                    }
-                    MutableComponent mutable = MutableComponent.create(
-                            new TranslatableContents(tc.getKey(), tc.getFallback(), newArgs))
-                            .withStyle(message.getStyle());
-                    for (Component sibling : message.getSiblings()) {
-                        mutable.append(sibling);
-                    }
-                    return mutable;
+            if (sender != null && isStuttering(sender) && args.length >= 2) {
+                Object[] newArgs = args.clone();
+                int targetIndex = newArgs.length - 1;
+                if (newArgs[targetIndex] instanceof Component contentComp) {
+                    newArgs[targetIndex] = stutterComponent(contentComp);
+                } else if (newArgs[targetIndex] instanceof String contentStr) {
+                    newArgs[targetIndex] = stutter(contentStr);
                 }
+                MutableComponent mutable = MutableComponent.create(
+                        new TranslatableContents(tc.getKey(), tc.getFallback(), newArgs))
+                        .withStyle(message.getStyle());
+                for (Component sibling : message.getSiblings()) {
+                    mutable.append(sibling);
+                }
+                return mutable;
             }
+            return message;
         }
 
         String fullText = message.getString();
         if (sender == null) {
             if (fullText.startsWith("<") && fullText.contains("> ")) {
                 int end = fullText.indexOf("> ");
-                String name = fullText.substring(1, end);
-                Minecraft mc = Minecraft.getInstance();
-                if (mc != null && mc.getConnection() != null) {
-                    var info = mc.getConnection().getPlayerInfo(name);
-                    if (info != null && isStuttering(info.getProfile().id())) {
-                        sender = info.getProfile().id();
-                    }
-                }
+                sender = lookupPlayerUuid(fullText.substring(1, end));
             }
         }
 
@@ -116,9 +111,52 @@ public final class StutterTracker {
                 String body = fullText.substring(colonIndex + 2);
                 return Component.literal(prefix + stutter(body)).withStyle(message.getStyle());
             }
-            return Component.literal(stutter(fullText)).withStyle(message.getStyle());
+            return stutterComponent(message);
         }
 
         return message;
+    }
+
+    private static UUID resolveTranslatableSender(String key, Object[] args) {
+        if ("commands.message.display.outgoing".equals(key)) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.player != null && isStuttering(mc.player.getUUID())) {
+                return mc.player.getUUID();
+            }
+            return null;
+        }
+        int senderIdx = "chat.type.team.text".equals(key) ? 1 : 0;
+        if (args.length > senderIdx && args[senderIdx] instanceof Component senderComp) {
+            return lookupPlayerUuid(senderComp.getString());
+        }
+        return null;
+    }
+
+    private static UUID lookupPlayerUuid(String name) {
+        if (name == null || name.isEmpty()) {
+            return null;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.getConnection() != null) {
+            var info = mc.getConnection().getPlayerInfo(name);
+            if (info != null && isStuttering(info.getProfile().id())) {
+                return info.getProfile().id();
+            }
+        }
+        return null;
+    }
+
+    /** Рекурсивно заикает только текст, полностью сохраняя цвета, ClickEvent, HoverEvent и вложенные компоненты. */
+    private static Component stutterComponent(Component comp) {
+        MutableComponent out;
+        if (comp.getContents() instanceof PlainTextContents ptc) {
+            out = Component.literal(stutter(ptc.text())).withStyle(comp.getStyle());
+        } else {
+            out = MutableComponent.create(comp.getContents()).withStyle(comp.getStyle());
+        }
+        for (Component sibling : comp.getSiblings()) {
+            out.append(stutterComponent(sibling));
+        }
+        return out;
     }
 }
