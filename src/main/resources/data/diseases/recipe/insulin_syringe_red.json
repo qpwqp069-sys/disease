@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "group": "diseases:insulin_syringe",
+  "ingredients": [
+    "diseases:empty_syringe",
+    "minecraft:red_mushroom",
+    "minecraft:sugar"
+  ],
+  "result": {
+    "count": 1,
+    "id": "diseases:insulin_syringe"
+  }
+}

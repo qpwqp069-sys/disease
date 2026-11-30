@@ -354,9 +354,57 @@ public class ModLogicTest {
         // Verify mixin JSON files
         String mainMixins = new String(ModLogicTest.class.getResourceAsStream("/diseases.mixins.json").readAllBytes());
         assertTrue(mainMixins.contains("EnchantedAppleCureMixin"), "diseases.mixins.json must contain EnchantedAppleCureMixin");
+        assertTrue(mainMixins.contains("CakeSugarMixin"), "diseases.mixins.json must contain CakeSugarMixin");
+        assertNotNull(Class.forName("com.diseasemod.mixin.CakeSugarMixin"), "CakeSugarMixin must be loadable");
 
         String clientMixins = new String(ModLogicTest.class.getResourceAsStream("/diseases.client.mixins.json").readAllBytes());
         assertTrue(clientMixins.contains("ChatComponentMixin"), "diseases.client.mixins.json must contain ChatComponentMixin");
         assertTrue(clientMixins.contains("ChatListenerMixin"), "diseases.client.mixins.json must contain ChatListenerMixin");
+    }
+
+    @Test
+    public void testDiabetesSugarLogicAndPayload() {
+        assertEquals(0, DiseaseManager.clampSugar(-25));
+        assertEquals(100, DiseaseManager.clampSugar(100));
+        assertEquals(250, DiseaseManager.clampSugar(400));
+
+        assertEquals("Гипогликемия!", DiseaseManager.sugarStatusLabel(40));
+        assertEquals("Понижен", DiseaseManager.sugarStatusLabel(62));
+        assertEquals("Норма", DiseaseManager.sugarStatusLabel(100));
+        assertEquals("Повышен", DiseaseManager.sugarStatusLabel(160));
+        assertEquals("Гипергликемия!", DiseaseManager.sugarStatusLabel(190));
+
+        DiseaseSyncPayload payload = new DiseaseSyncPayload(
+                List.of("diabetes", "hemophilia"), 1200, 90000, false, 135, 1, 3000, 1800);
+        assertEquals(135, payload.bloodSugar());
+        assertEquals(1, payload.sugarTrend());
+        assertEquals(3000, payload.bandageTicks());
+        assertEquals(1800, payload.sedativeTicks());
+        assertNotNull(DiseaseSyncPayload.CODEC);
+    }
+
+    @Test
+    public void testMedicineAssetsAndResourcesPresent() {
+        String[] itemNames = {"glucometer", "empty_syringe", "insulin_syringe", "glucose_tablet", "bandage", "sedative"};
+        for (String name : itemNames) {
+            assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/items/" + name + ".json"),
+                    "Missing client item def: " + name);
+            assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/models/item/" + name + ".json"),
+                    "Missing item model: " + name);
+            assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/textures/item/" + name + ".png"),
+                    "Missing item texture: " + name);
+        }
+        String[] sounds = {"glucometer_beep.ogg", "syringe_inject.ogg", "bandage_wrap1.ogg", "bandage_wrap2.ogg", "medicine_use.ogg"};
+        for (String s : sounds) {
+            assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/sounds/" + s),
+                    "Missing OGG sound: " + s);
+        }
+        String[] recipes = {"glucometer", "empty_syringe", "insulin_syringe_brown", "insulin_syringe_red", "glucose_tablet", "bandage", "sedative"};
+        for (String r : recipes) {
+            assertNotNull(ModLogicTest.class.getResourceAsStream("/data/diseases/recipe/" + r + ".json"),
+                    "Missing recipe: " + r);
+        }
+        assertNotNull(ModLogicTest.class.getResourceAsStream("/data/diseases/damage_type/diabetes_low.json"));
+        assertNotNull(ModLogicTest.class.getResourceAsStream("/data/diseases/damage_type/diabetes_high.json"));
     }
 }

@@ -16,11 +16,24 @@ public class Diseases implements ModInitializer {
     public static final SoundEvent HICCUP_SOUND = SoundEvent.createVariableRangeEvent(HICCUP_SOUND_ID);
     public static final Identifier HEARTBEAT_SOUND_ID = Identifier.fromNamespaceAndPath(MOD_ID, "heartbeat");
     public static final SoundEvent HEARTBEAT_SOUND = SoundEvent.createVariableRangeEvent(HEARTBEAT_SOUND_ID);
+    public static final Identifier GLUCOMETER_BEEP_ID = Identifier.fromNamespaceAndPath(MOD_ID, "glucometer_beep");
+    public static final SoundEvent GLUCOMETER_BEEP_SOUND = SoundEvent.createVariableRangeEvent(GLUCOMETER_BEEP_ID);
+    public static final Identifier SYRINGE_INJECT_ID = Identifier.fromNamespaceAndPath(MOD_ID, "syringe_inject");
+    public static final SoundEvent SYRINGE_INJECT_SOUND = SoundEvent.createVariableRangeEvent(SYRINGE_INJECT_ID);
+    public static final Identifier BANDAGE_WRAP_ID = Identifier.fromNamespaceAndPath(MOD_ID, "bandage_wrap");
+    public static final SoundEvent BANDAGE_WRAP_SOUND = SoundEvent.createVariableRangeEvent(BANDAGE_WRAP_ID);
+    public static final Identifier MEDICINE_USE_ID = Identifier.fromNamespaceAndPath(MOD_ID, "medicine_use");
+    public static final SoundEvent MEDICINE_USE_SOUND = SoundEvent.createVariableRangeEvent(MEDICINE_USE_ID);
 
     @Override
     public void onInitialize() {
         Registry.register(BuiltInRegistries.SOUND_EVENT, HICCUP_SOUND_ID, HICCUP_SOUND);
         Registry.register(BuiltInRegistries.SOUND_EVENT, HEARTBEAT_SOUND_ID, HEARTBEAT_SOUND);
+        Registry.register(BuiltInRegistries.SOUND_EVENT, GLUCOMETER_BEEP_ID, GLUCOMETER_BEEP_SOUND);
+        Registry.register(BuiltInRegistries.SOUND_EVENT, SYRINGE_INJECT_ID, SYRINGE_INJECT_SOUND);
+        Registry.register(BuiltInRegistries.SOUND_EVENT, BANDAGE_WRAP_ID, BANDAGE_WRAP_SOUND);
+        Registry.register(BuiltInRegistries.SOUND_EVENT, MEDICINE_USE_ID, MEDICINE_USE_SOUND);
+        ModItems.register();
         PayloadTypeRegistry.playS2C().register(DiseaseSyncPayload.ID, DiseaseSyncPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(ArmlessSyncPayload.ID, ArmlessSyncPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(StutterSyncPayload.ID, StutterSyncPayload.CODEC);

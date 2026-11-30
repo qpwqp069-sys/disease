@@ -7,6 +7,8 @@
     "diseases:panic_tight",
     "diseases:panic_height",
     "diseases:panic_flowers",
-    "diseases:panic_sun"
+    "diseases:panic_sun",
+    "diseases:diabetes_low",
+    "diseases:diabetes_high"
   ]
 }

@@ -7,8 +7,10 @@ import java.util.Random;
 
 import com.diseasemod.ArmlessSyncPayload;
 import com.diseasemod.Disease;
+import com.diseasemod.DiseaseManager;
 import com.diseasemod.DiseaseSyncPayload;
 import com.diseasemod.Diseases;
+import com.diseasemod.ModItems;
 import com.diseasemod.StutterSyncPayload;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -59,6 +61,10 @@ public class DiseasesClient implements ClientModInitializer {
     private static volatile boolean panicking = false;
     private static int panicBeatTicks = 0;
     private static int panicPulse = 0;
+    private static volatile int bloodSugar = DiseaseManager.NORMAL_SUGAR;
+    private static volatile int sugarTrend = 0;
+    private static volatile int bandageTicks = 0;
+    private static volatile int sedativeTicks = 0;
 
     public static boolean isDeaf() {
         return diseases.contains(Disease.DEAFNESS);
@@ -99,6 +105,10 @@ public class DiseasesClient implements ClientModInitializer {
             ticksToNext = payload.ticksToNext();
             ticksToReset = payload.ticksToReset();
             panicking = payload.panicking();
+            bloodSugar = payload.bloodSugar();
+            sugarTrend = payload.sugarTrend();
+            bandageTicks = payload.bandageTicks();
+            sedativeTicks = payload.sedativeTicks();
             if (!panicking) {
                 panicBeatTicks = 0;
             }
@@ -125,6 +135,10 @@ public class DiseasesClient implements ClientModInitializer {
             panicking = false;
             panicBeatTicks = 0;
             panicPulse = 0;
+            bloodSugar = DiseaseManager.NORMAL_SUGAR;
+            sugarTrend = 0;
+            bandageTicks = 0;
+            sedativeTicks = 0;
             seizureTicks = 0;
             sleepTicks = 0;
             feverTicks = 0;
@@ -164,9 +178,11 @@ public class DiseasesClient implements ClientModInitializer {
             return;
         }
 
-        // Тремор: дрожит прицел
+        // Тремор: дрожит прицел (а при сильной гипогликемии от диабета — лёгкая дрожь от слабости)
         if (list.contains(Disease.TREMOR)) {
             shake(player, 0.5f);
+        } else if (list.contains(Disease.DIABETES) && bloodSugar < 50 && !player.isCreative() && !player.isSpectator()) {
+            shake(player, 0.35f);
         }
 
         // ДЦП: лёгкая дрожь, шаткая походка и редкие непроизвольные судороги
@@ -442,9 +458,34 @@ public class DiseasesClient implements ClientModInitializer {
         int virtualH = (int) ((graphics.guiHeight() - 60) / s);
 
         // ----- Слева сверху: панель со списком болезней (колонками, если не влезает) -----
+        record StatusLine(String text, int color) {}
+        List<StatusLine> extraLines = new ArrayList<>();
+        if (list.contains(Disease.DIABETES)) {
+            int col = (bloodSugar >= DiseaseManager.SUGAR_NORM_LOW && bloodSugar <= DiseaseManager.SUGAR_NORM_HIGH)
+                    ? 0xFF55FF55
+                    : (bloodSugar >= 55 && bloodSugar < 180 ? 0xFFFFFF55 : 0xFFFF5555);
+            if (hasGlucometer(mc.player)) {
+                String arrow = sugarTrend > 0 ? "↑" : (sugarTrend < 0 ? "↓" : "→");
+                extraLines.add(new StatusLine("Сахар: " + bloodSugar + " мг/дл " + arrow, col));
+            } else {
+                String feeling = bloodSugar < 55 ? "резкая слабость!"
+                        : (bloodSugar < DiseaseManager.SUGAR_NORM_LOW ? "хочется сладкого"
+                        : (bloodSugar <= DiseaseManager.SUGAR_NORM_HIGH ? "самочувствие норм"
+                        : (bloodSugar < 180 ? "лёгкая жажда" : "сильная тошнота!")));
+                extraLines.add(new StatusLine("Сахар: " + feeling, col));
+            }
+        }
+        if (bandageTicks > 0) {
+            extraLines.add(new StatusLine("Бинт: " + formatTime(bandageTicks), 0xFF55FF55));
+        }
+        if (sedativeTicks > 0) {
+            extraLines.add(new StatusLine("Успокоит.: " + formatTime(sedativeTicks), 0xFF55FFFF));
+        }
+
         String header = list.isEmpty() ? "Ваши болезни: нет" : "Ваши болезни:";
         int rowH = 10;
-        int maxRows = Math.max(4, (virtualH - 24) / rowH);
+        int extraH = extraLines.isEmpty() ? 0 : 4 + extraLines.size() * rowH;
+        int maxRows = Math.max(4, (virtualH - 24 - extraH) / rowH);
         int rows = Math.min(list.size(), maxRows);
         int cols = list.isEmpty() ? 0 : (list.size() + maxRows - 1) / maxRows;
 
@@ -454,11 +495,15 @@ public class DiseasesClient implements ClientModInitializer {
         }
         int colW = textW + 7 + 10; // маркер + текст + отступ
         int contentW = Math.max(font.width(header), cols * colW - 10);
+        for (StatusLine sl : extraLines) {
+            contentW = Math.max(contentW, font.width(sl.text()));
+        }
 
         int x1 = 4;
         int y1 = 4;
         int x2 = x1 + 6 + contentW + 6;
-        int y2 = rows > 0 ? y1 + 20 + rows * rowH + 3 : y1 + 19;
+        int baseY2 = rows > 0 ? y1 + 20 + rows * rowH + 3 : y1 + 19;
+        int y2 = baseY2 + extraH;
         panel(graphics, x1, y1, x2, y2);
         graphics.drawString(font, header, x1 + 6, y1 + 5, 0xFFFFFF55, true);
 
@@ -469,6 +514,16 @@ public class DiseasesClient implements ClientModInitializer {
             int y = y1 + 20 + row * rowH;
             graphics.fill(x, y + 2, x + 3, y + 7, 0xFFFF5555);
             graphics.drawString(font, list.get(i).title, x + 7, y, 0xFFFF7777, true);
+        }
+
+        if (!extraLines.isEmpty()) {
+            int sy = baseY2 + 1;
+            graphics.fill(x1 + 5, sy, x2 - 5, sy + 1, 0xFF4A2525);
+            sy += 3;
+            for (StatusLine sl : extraLines) {
+                graphics.drawString(font, sl.text(), x1 + 6, sy, sl.color(), true);
+                sy += rowH;
+            }
         }
 
         // ----- Справа сверху: панель с таймерами (сдвигается ниже, если активны иконки эффектов) -----
@@ -493,6 +548,22 @@ public class DiseasesClient implements ClientModInitializer {
         panel(graphics, rx1, ry1, rx2, ry1 + 32);
         graphics.drawString(font, next, rx1 + 6, ry1 + 5, 0xFFFFAA00, true);
         graphics.drawString(font, reset, rx1 + 6, ry1 + 18, 0xFFAAAAAA, true);
+    }
+
+    private static boolean hasGlucometer(LocalPlayer player) {
+        if (player == null) {
+            return false;
+        }
+        if (player.getOffhandItem().is(ModItems.GLUCOMETER)) {
+            return true;
+        }
+        var inv = player.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            if (inv.getItem(i).is(ModItems.GLUCOMETER)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String formatTime(int ticks) {

@@ -7,6 +7,19 @@
   "death.attack.diseases_panic_height": "%1$s умер от страха высоты",
   "death.attack.diseases_panic_flowers": "%1$s умер от аллергии на цветы",
   "death.attack.diseases_panic_sun": "%1$s умер от страха перед солнцем",
+  "death.attack.diseases_diabetes_low": "%1$s умер от критической гипогликемии",
+  "death.attack.diseases_diabetes_high": "%1$s умер от диабетической комы",
   "subtitles.diseases.hiccup": "Икота",
-  "subtitles.diseases.heartbeat": "Учащённое сердцебиение"
+  "subtitles.diseases.heartbeat": "Учащённое сердцебиение",
+  "subtitles.diseases.glucometer_beep": "Сигнал глюкометра",
+  "subtitles.diseases.syringe_inject": "Укол шприцем",
+  "subtitles.diseases.bandage_wrap": "Перевязка бинтом",
+  "subtitles.diseases.medicine_use": "Действие лекарства",
+  "itemGroup.diseases.medicine": "Болезни: Медицина",
+  "item.diseases.glucometer": "Глюкометр",
+  "item.diseases.empty_syringe": "Пустой шприц",
+  "item.diseases.insulin_syringe": "Шприц с инсулином",
+  "item.diseases.glucose_tablet": "Таблетка глюкозы",
+  "item.diseases.bandage": "Стерильный бинт",
+  "item.diseases.sedative": "Успокоительный настой"
 }

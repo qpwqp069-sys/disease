@@ -3,7 +3,8 @@
 	"package": "com.diseasemod.mixin",
 	"compatibilityLevel": "JAVA_21",
 	"mixins": [
-		"EnchantedAppleCureMixin"
+		"EnchantedAppleCureMixin",
+		"CakeSugarMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

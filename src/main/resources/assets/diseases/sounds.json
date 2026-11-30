@@ -12,5 +12,30 @@
       "diseases:heartbeat1",
       "diseases:heartbeat2"
     ]
+  },
+  "glucometer_beep": {
+    "subtitle": "subtitles.diseases.glucometer_beep",
+    "sounds": [
+      "diseases:glucometer_beep"
+    ]
+  },
+  "syringe_inject": {
+    "subtitle": "subtitles.diseases.syringe_inject",
+    "sounds": [
+      "diseases:syringe_inject"
+    ]
+  },
+  "bandage_wrap": {
+    "subtitle": "subtitles.diseases.bandage_wrap",
+    "sounds": [
+      "diseases:bandage_wrap1",
+      "diseases:bandage_wrap2"
+    ]
+  },
+  "medicine_use": {
+    "subtitle": "subtitles.diseases.medicine_use",
+    "sounds": [
+      "diseases:medicine_use"
+    ]
   }
 }

@@ -7,6 +7,19 @@
   "death.attack.diseases_panic_height": "%1$s died of fear of heights",
   "death.attack.diseases_panic_flowers": "%1$s died from a flower allergy",
   "death.attack.diseases_panic_sun": "%1$s died of fear of the sun",
+  "death.attack.diseases_diabetes_low": "%1$s died from severe hypoglycemia",
+  "death.attack.diseases_diabetes_high": "%1$s died from diabetic shock",
   "subtitles.diseases.hiccup": "Hiccup",
-  "subtitles.diseases.heartbeat": "Rapid heartbeat"
+  "subtitles.diseases.heartbeat": "Rapid heartbeat",
+  "subtitles.diseases.glucometer_beep": "Glucometer beeps",
+  "subtitles.diseases.syringe_inject": "Syringe injection",
+  "subtitles.diseases.bandage_wrap": "Bandage wrapped",
+  "subtitles.diseases.medicine_use": "Medicine takes effect",
+  "itemGroup.diseases.medicine": "Diseases: Medicine",
+  "item.diseases.glucometer": "Glucometer",
+  "item.diseases.empty_syringe": "Empty Syringe",
+  "item.diseases.insulin_syringe": "Insulin Syringe",
+  "item.diseases.glucose_tablet": "Glucose Tablet",
+  "item.diseases.bandage": "Sterile Bandage",
+  "item.diseases.sedative": "Calming Elixir"
 }
