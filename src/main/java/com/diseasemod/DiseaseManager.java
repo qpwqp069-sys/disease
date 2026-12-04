@@ -101,6 +101,12 @@ public final class DiseaseManager {
     public static final int SUGAR_NORM_HIGH = 140;
     private static final int BANDAGE_DURATION = 3 * 60 * 20;
     private static final int SEDATIVE_DURATION = 2 * 60 * 20;
+    private static final int NASAL_DROPS_DURATION = 5 * 60 * 20;
+    private static final int INHALER_DURATION = 4 * 60 * 20;
+    private static final int SPLINT_DURATION = 4 * 60 * 20;
+    private static final int ELIXIR_DURATION = 3 * 60 * 20;
+    private static final int MEMORY_DURATION = 3 * 60 * 20;
+    private static final float DIABETES_CRIT_DAMAGE = 2.0f;
     private static volatile Map<Item, Integer> foodSugarDeltaMap = null;
 
     private static final Map<UUID, PlayerState> STATES = new HashMap<>();
@@ -133,6 +139,11 @@ public final class DiseaseManager {
         int sugarTrendTicks = 0;
         int bandageTicks = 0;
         int sedativeTicks = 0;
+        int allergyGuardTicks = 0;
+        int inhalerTicks = 0;
+        int splintTicks = 0;
+        int elixirTicks = 0;
+        int memoryTicks = 0;
         OcdTask task = null;
 
         boolean has(Disease d) {
@@ -245,7 +256,8 @@ public final class DiseaseManager {
             if (entity instanceof ServerPlayer sp && amount > 0f
                     && source.is(DamageTypeTags.IS_FALL)
                     && !source.is(OSTEOPOROSIS_DAMAGE)
-                    && state(sp).has(Disease.OSTEOPOROSIS)) {
+                    && state(sp).has(Disease.OSTEOPOROSIS)
+                    && state(sp).splintTicks == 0) {
                 sp.hurtServer((ServerLevel) sp.level(), diseaseSource(sp, "osteoporosis"), amount * 2f);
                 return false;
             }
@@ -462,6 +474,11 @@ public final class DiseaseManager {
         st.sugarTrendTicks = 0;
         st.bandageTicks = 0;
         st.sedativeTicks = 0;
+        st.allergyGuardTicks = 0;
+        st.inhalerTicks = 0;
+        st.splintTicks = 0;
+        st.elixirTicks = 0;
+        st.memoryTicks = 0;
         resetPhobiaExposure(st);
     }
 
@@ -586,7 +603,12 @@ public final class DiseaseManager {
                 st.bloodSugar,
                 st.sugarTrend,
                 st.bandageTicks,
-                st.sedativeTicks));
+                st.sedativeTicks,
+                st.allergyGuardTicks,
+                st.inhalerTicks,
+                st.splintTicks,
+                st.elixirTicks,
+                st.memoryTicks));
     }
 
     private static void syncAttributes(ServerPlayer p, PlayerState st) {
@@ -598,7 +620,7 @@ public final class DiseaseManager {
         syncModifier(p, Attributes.SCALE, GIANT_ID, 0.3, AttributeModifier.Operation.ADD_VALUE,
                 active && st.has(Disease.GIGANTISM));
         syncModifier(p, Attributes.MOVEMENT_SPEED, LIMP_ID, -0.33, AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL,
-                active && st.has(Disease.LIMP));
+                active && st.has(Disease.LIMP) && st.splintTicks == 0);
         syncModifier(p, Attributes.BLOCK_INTERACTION_RANGE, SHORT_ARMS_BLOCK_ID, -2.0, AttributeModifier.Operation.ADD_VALUE,
                 active && st.has(Disease.SHORT_ARMS));
         syncModifier(p, Attributes.ENTITY_INTERACTION_RANGE, SHORT_ARMS_ENTITY_ID, -1.5, AttributeModifier.Operation.ADD_VALUE,
@@ -634,6 +656,21 @@ public final class DiseaseManager {
         if (st.sedativeTicks > 0) {
             st.sedativeTicks--;
         }
+        if (st.allergyGuardTicks > 0) {
+            st.allergyGuardTicks--;
+        }
+        if (st.inhalerTicks > 0) {
+            st.inhalerTicks--;
+        }
+        if (st.splintTicks > 0 && --st.splintTicks == 0) {
+            syncAttributes(p, st);
+        }
+        if (st.elixirTicks > 0) {
+            st.elixirTicks--;
+        }
+        if (st.memoryTicks > 0) {
+            st.memoryTicks--;
+        }
 
         boolean refresh = p.tickCount % 40 == 0;
 
@@ -648,9 +685,13 @@ public final class DiseaseManager {
             syncAttributes(p, st);
         }
 
-        // Астма: после 5 секунд бега - приступ (темнота и невозможность бежать)
+        // Астма: после 5 секунд бега - приступ (темнота и невозможность бежать), если не действует ингалятор
         if (st.has(Disease.ASTHMA)) {
-            if (p.isSprinting()) {
+            if (st.inhalerTicks > 0) {
+                if (st.sprintTicks > 0) {
+                    st.sprintTicks--;
+                }
+            } else if (p.isSprinting()) {
                 st.sprintTicks++;
                 p.causeFoodExhaustion(0.03f);
                 if (st.sprintTicks >= ASTHMA_SPRINT_LIMIT) {
@@ -707,8 +748,8 @@ public final class DiseaseManager {
             }
         }
 
-        // Бессонница: в кровати не уснуть
-        if (st.has(Disease.INSOMNIA) && p.isSleeping()) {
+        // Бессонница: в кровати не уснуть (если не выпит травяной эликсир)
+        if (st.has(Disease.INSOMNIA) && st.elixirTicks == 0 && p.isSleeping()) {
             p.stopSleeping();
             p.displayClientMessage(
                     Component.literal("Ты не можешь уснуть...").withStyle(ChatFormatting.GRAY), true);
@@ -778,8 +819,8 @@ public final class DiseaseManager {
                         Component.literal("Гипогликемия! Срочно съешь сладкое или глюкозу!").withStyle(ChatFormatting.RED),
                         true);
             }
-            if (sugar < 30 && p.tickCount % 60 == 0) {
-                p.hurtServer((ServerLevel) p.level(), diseaseSource(p, "diabetes_low"), 1.0f);
+            if (sugar < 30) {
+                p.hurtServer((ServerLevel) p.level(), diseaseSource(p, "diabetes_low"), DIABETES_CRIT_DAMAGE);
             }
         } else if (sugar < SUGAR_NORM_LOW) {
             p.addEffect(new MobEffectInstance(MobEffects.WEAKNESS, 60, 0, false, false, false));
@@ -805,8 +846,8 @@ public final class DiseaseManager {
                         Component.literal("Гипергликемия! Нужен укол инсулина!").withStyle(ChatFormatting.RED),
                         true);
             }
-            if (sugar >= 205 && p.tickCount % 60 == 0) {
-                p.hurtServer((ServerLevel) p.level(), diseaseSource(p, "diabetes_high"), 1.0f);
+            if (sugar >= 205) {
+                p.hurtServer((ServerLevel) p.level(), diseaseSource(p, "diabetes_high"), DIABETES_CRIT_DAMAGE);
             }
         }
     }
@@ -989,6 +1030,95 @@ public final class DiseaseManager {
                 true);
     }
 
+    public static boolean useNasalDrops(ServerPlayer p, InteractionHand hand, ItemStack stack) {
+        PlayerState st = state(p);
+        st.allergyGuardTicks = Math.max(st.allergyGuardTicks, NASAL_DROPS_DURATION);
+        st.exposureFlowers = 0;
+        if (!st.has(Disease.BLINDNESS)) {
+            removeIfHidden(p, MobEffects.BLINDNESS);
+        }
+        st.panicking = st.exposureWater >= PANIC_AFTER || st.exposureTight >= PANIC_AFTER
+                || st.exposureHeight >= PANIC_AFTER || st.exposureSun >= PANIC_AFTER;
+        ServerLevel lvl = (ServerLevel) p.level();
+        lvl.playSound(null, p.getX(), p.getY() + 1.0, p.getZ(),
+                Diseases.NASAL_SPRAY_SOUND, SoundSource.PLAYERS, 0.85f, 0.95f + ThreadLocalRandom.current().nextFloat() * 0.1f);
+        lvl.sendParticles(ParticleTypes.SPLASH, p.getX(), p.getY() + 1.35, p.getZ(), 4, 0.12, 0.1, 0.12, 0.01);
+        p.getCooldowns().addCooldown(stack, 20);
+        if (!p.isCreative()) {
+            stack.shrink(1);
+        }
+        sync(p);
+        p.displayClientMessage(
+                Component.literal("Капли подействовали: защита от аллергии на 5 мин.").withStyle(ChatFormatting.AQUA),
+                true);
+        return true;
+    }
+
+    public static boolean useInhaler(ServerPlayer p, InteractionHand hand, ItemStack stack) {
+        PlayerState st = state(p);
+        st.inhalerTicks = Math.max(st.inhalerTicks, INHALER_DURATION);
+        st.sprintTicks = 0;
+        if (!st.has(Disease.BLINDNESS)) {
+            removeIfHidden(p, MobEffects.BLINDNESS);
+        }
+        ServerLevel lvl = (ServerLevel) p.level();
+        lvl.playSound(null, p.getX(), p.getY() + 1.0, p.getZ(),
+                Diseases.INHALER_PUFF_SOUND, SoundSource.PLAYERS, 0.9f, 0.95f + ThreadLocalRandom.current().nextFloat() * 0.1f);
+        lvl.sendParticles(ParticleTypes.CLOUD, p.getX(), p.getY() + 1.35, p.getZ(), 4, 0.1, 0.08, 0.1, 0.01);
+        p.getCooldowns().addCooldown(stack, 20);
+        if (!p.isCreative()) {
+            stack.hurtAndBreak(1, p, hand);
+        }
+        sync(p);
+        p.displayClientMessage(
+                Component.literal("Ингалятор сработал: дыхание свободно на 4 мин.").withStyle(ChatFormatting.GREEN),
+                true);
+        return true;
+    }
+
+    public static boolean useSplint(ServerPlayer p, InteractionHand hand, ItemStack stack) {
+        PlayerState st = state(p);
+        st.splintTicks = Math.max(st.splintTicks, SPLINT_DURATION);
+        ServerLevel lvl = (ServerLevel) p.level();
+        lvl.playSound(null, p.getX(), p.getY() + 1.0, p.getZ(),
+                Diseases.SPLINT_APPLY_SOUND, SoundSource.PLAYERS, 0.9f, 0.95f + ThreadLocalRandom.current().nextFloat() * 0.1f);
+        p.getCooldowns().addCooldown(stack, 20);
+        if (!p.isCreative()) {
+            stack.shrink(1);
+        }
+        syncAttributes(p, st);
+        sync(p);
+        p.displayClientMessage(
+                Component.literal("Шина наложена: защита ног на 4 мин.").withStyle(ChatFormatting.GREEN),
+                true);
+        return true;
+    }
+
+    public static void useHerbalElixir(ServerPlayer p) {
+        PlayerState st = state(p);
+        st.elixirTicks = Math.max(st.elixirTicks, ELIXIR_DURATION);
+        ServerLevel lvl = (ServerLevel) p.level();
+        lvl.playSound(null, p.getX(), p.getY() + 1.0, p.getZ(),
+                Diseases.MEDICINE_USE_SOUND, SoundSource.PLAYERS, 0.85f, 0.92f);
+        sync(p);
+        p.displayClientMessage(
+                Component.literal("Травяной эликсир снял бессонницу, озноб и тремор на 3 мин.").withStyle(ChatFormatting.GREEN),
+                true);
+    }
+
+    public static void useMemoryTablet(ServerPlayer p) {
+        PlayerState st = state(p);
+        st.memoryTicks = Math.max(st.memoryTicks, MEMORY_DURATION);
+        ServerLevel lvl = (ServerLevel) p.level();
+        lvl.playSound(null, p.getX(), p.getY() + 1.0, p.getZ(),
+                Diseases.MEDICINE_USE_SOUND, SoundSource.PLAYERS, 0.8f, 1.3f);
+        sync(p);
+        p.displayClientMessage(
+                Component.literal("Память прояснилась: координаты, компасы и карты работают 3 мин.")
+                        .withStyle(ChatFormatting.LIGHT_PURPLE),
+                true);
+    }
+
     /**
      * Фобии и аллергия. Пока игрок в "опасном месте", копится паника: сначала темнеет в глазах,
      * а если остаться дольше PANIC_AFTER секунд - начинается паническая атака с уроном и сердцебиением.
@@ -1013,7 +1143,7 @@ public final class DiseaseManager {
         boolean rainOnly = water && !p.isInWater();
         boolean tight = st.has(Disease.CLAUSTROPHOBIA) && !p.isInWater() && cramped(p);
         boolean height = st.has(Disease.ACROPHOBIA) && !p.getAbilities().flying && nearDrop(p);
-        boolean flowers = st.has(Disease.ALLERGY) && (nearFlowers(p) || holdsFlower(p));
+        boolean flowers = st.has(Disease.ALLERGY) && st.allergyGuardTicks == 0 && (nearFlowers(p) || holdsFlower(p));
         boolean sun = st.has(Disease.HELIOPHOBIA) && inDirectSunlight(p);
 
         st.exposureWater = water ? Math.min(st.exposureWater + 1, 30) : Math.max(0, st.exposureWater - 2);
@@ -1454,6 +1584,7 @@ public final class DiseaseManager {
             case SHORT_ARMS -> "дистанция добычи блоков снижена на 2 блока, дистанция удара по сущностям — на 1.5 блока: нужно подходить вплотную.";
             case MUSCLE_WEAKNESS -> "скорость копания снижена на 50%: блоки ломаются вдвое дольше. На возможность и силу ударов не влияет.";
             case HEART_DISEASE -> "максимальное здоровье снижено до 7 сердец (14 HP).";
+            case AMNESIA -> "координаты и направление в F3 скрыты за ???, все компасы хаотично крутятся, на картах и полоске локатора пропадают ориентиры и метки.";
         };
     }
 

@@ -84,6 +84,49 @@ public final class ModItems {
                             .hasConsumeParticles(false)
                             .build()));
 
+    public static final Item NASAL_DROPS = registerItem("nasal_drops",
+            props -> new MedicalUseItem(props, DiseaseManager::useNasalDrops,
+                    "ПКМ: снимает аллергию на цветы на 5 мин.",
+                    "Убирает чихание и слезотечение от пыльцы"),
+            new Item.Properties().stacksTo(16));
+
+    public static final Item INHALER = registerItem("inhaler",
+            props -> new MedicalUseItem(props, DiseaseManager::useInhaler,
+                    "ПКМ: свободное дыхание при астме на 4 мин.",
+                    "Многоразовый баллончик (16 применений)"),
+            new Item.Properties().durability(16));
+
+    public static final Item SPLINT = registerItem("splint",
+            props -> new MedicalUseItem(props, DiseaseManager::useSplint,
+                    "ПКМ: фиксирует ноги на 4 мин.",
+                    "Убирает хромоту и 2× урон падений остеопороза"),
+            new Item.Properties().stacksTo(16));
+
+    public static final Item HERBAL_ELIXIR = registerItem("herbal_elixir",
+            props -> new ConsumeEffectItem(props, DiseaseManager::useHerbalElixir,
+                    "Убирает бессонницу, озноб и тремор на 3 мин.",
+                    "Возвращает пустую стеклянную бутылочку"),
+            new Item.Properties().stacksTo(16)
+                    .usingConvertsTo(Items.GLASS_BOTTLE)
+                    .component(DataComponents.CONSUMABLE, Consumable.builder()
+                            .consumeSeconds(1.2f)
+                            .animation(ItemUseAnimation.DRINK)
+                            .sound(SoundEvents.GENERIC_DRINK)
+                            .hasConsumeParticles(false)
+                            .build()));
+
+    public static final Item MEMORY_TABLET = registerItem("memory_tablet",
+            props -> new ConsumeEffectItem(props, DiseaseManager::useMemoryTablet,
+                    "На 3 мин. возвращает память (F3, компас, карта)",
+                    "Помогает сориентироваться при Амнезии"),
+            new Item.Properties().stacksTo(16).food(
+                    new FoodProperties(1, 0.2f, true),
+                    Consumable.builder()
+                            .consumeSeconds(0.8f)
+                            .animation(ItemUseAnimation.EAT)
+                            .hasConsumeParticles(false)
+                            .build()));
+
     public static final ResourceKey<CreativeModeTab> MEDICINE_TAB_KEY = ResourceKey.create(
             Registries.CREATIVE_MODE_TAB, Identifier.fromNamespaceAndPath(Diseases.MOD_ID, "medicine"));
 
@@ -101,6 +144,11 @@ public final class ModItems {
                             output.accept(GLUCOSE_TABLET);
                             output.accept(BANDAGE);
                             output.accept(SEDATIVE);
+                            output.accept(NASAL_DROPS);
+                            output.accept(INHALER);
+                            output.accept(SPLINT);
+                            output.accept(HERBAL_ELIXIR);
+                            output.accept(MEMORY_TABLET);
                             output.accept(Items.ENCHANTED_GOLDEN_APPLE);
                         })
                         .build());
@@ -110,11 +158,16 @@ public final class ModItems {
             entries.accept(EMPTY_SYRINGE);
             entries.accept(INSULIN_SYRINGE);
             entries.accept(BANDAGE);
+            entries.accept(NASAL_DROPS);
+            entries.accept(INHALER);
+            entries.accept(SPLINT);
         });
 
         ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.FOOD_AND_DRINKS).register(entries -> {
             entries.accept(GLUCOSE_TABLET);
             entries.accept(SEDATIVE);
+            entries.accept(HERBAL_ELIXIR);
+            entries.accept(MEMORY_TABLET);
         });
     }
 

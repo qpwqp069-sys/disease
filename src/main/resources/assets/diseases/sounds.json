@@ -37,5 +37,24 @@
     "sounds": [
       "diseases:medicine_use"
     ]
+  },
+  "nasal_spray": {
+    "subtitle": "subtitles.diseases.nasal_spray",
+    "sounds": [
+      "diseases:nasal_spray"
+    ]
+  },
+  "inhaler_puff": {
+    "subtitle": "subtitles.diseases.inhaler_puff",
+    "sounds": [
+      "diseases:inhaler_puff"
+    ]
+  },
+  "splint_apply": {
+    "subtitle": "subtitles.diseases.splint_apply",
+    "sounds": [
+      "diseases:splint_apply1",
+      "diseases:splint_apply2"
+    ]
   }
 }

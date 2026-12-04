@@ -15,11 +15,19 @@
   "subtitles.diseases.syringe_inject": "Укол шприцем",
   "subtitles.diseases.bandage_wrap": "Перевязка бинтом",
   "subtitles.diseases.medicine_use": "Действие лекарства",
+  "subtitles.diseases.nasal_spray": "Пшик капель для носа",
+  "subtitles.diseases.inhaler_puff": "Вдох из ингалятора",
+  "subtitles.diseases.splint_apply": "Наложение шины",
   "itemGroup.diseases.medicine": "Болезни: Медицина",
   "item.diseases.glucometer": "Глюкометр",
   "item.diseases.empty_syringe": "Пустой шприц",
   "item.diseases.insulin_syringe": "Шприц с инсулином",
   "item.diseases.glucose_tablet": "Таблетка глюкозы",
   "item.diseases.bandage": "Стерильный бинт",
-  "item.diseases.sedative": "Успокоительный настой"
+  "item.diseases.sedative": "Успокоительный настой",
+  "item.diseases.nasal_drops": "Капли для носа",
+  "item.diseases.inhaler": "Ингалятор",
+  "item.diseases.splint": "Фиксирующая шина",
+  "item.diseases.herbal_elixir": "Травяной эликсир",
+  "item.diseases.memory_tablet": "Таблетки памяти"
 }

@@ -1,5 +1,6 @@
 package com.diseasemod;
 
+import io.netty.buffer.ByteBuf;
 import java.util.List;
 
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -20,28 +21,48 @@ public record DiseaseSyncPayload(
         int bloodSugar,
         int sugarTrend,
         int bandageTicks,
-        int sedativeTicks
+        int sedativeTicks,
+        int allergyGuardTicks,
+        int inhalerTicks,
+        int splintTicks,
+        int elixirTicks,
+        int memoryTicks
 ) implements CustomPacketPayload {
     public static final Identifier PAYLOAD_ID = Identifier.fromNamespaceAndPath(Diseases.MOD_ID, "sync");
     public static final CustomPacketPayload.Type<DiseaseSyncPayload> ID = new CustomPacketPayload.Type<>(PAYLOAD_ID);
-    public static final StreamCodec<RegistryFriendlyByteBuf, DiseaseSyncPayload> CODEC = StreamCodec.composite(
-            ByteBufCodecs.STRING_UTF8.apply(ByteBufCodecs.list()),
-            DiseaseSyncPayload::ids,
-            ByteBufCodecs.INT,
-            DiseaseSyncPayload::ticksToNext,
-            ByteBufCodecs.INT,
-            DiseaseSyncPayload::ticksToReset,
-            ByteBufCodecs.BOOL,
-            DiseaseSyncPayload::panicking,
-            ByteBufCodecs.VAR_INT,
-            DiseaseSyncPayload::bloodSugar,
-            ByteBufCodecs.INT,
-            DiseaseSyncPayload::sugarTrend,
-            ByteBufCodecs.VAR_INT,
-            DiseaseSyncPayload::bandageTicks,
-            ByteBufCodecs.VAR_INT,
-            DiseaseSyncPayload::sedativeTicks,
-            DiseaseSyncPayload::new);
+    private static final StreamCodec<ByteBuf, List<String>> IDS_CODEC =
+            ByteBufCodecs.STRING_UTF8.apply(ByteBufCodecs.list());
+
+    public static final StreamCodec<RegistryFriendlyByteBuf, DiseaseSyncPayload> CODEC = StreamCodec.of(
+            (buf, payload) -> {
+                IDS_CODEC.encode(buf, payload.ids());
+                buf.writeInt(payload.ticksToNext());
+                buf.writeInt(payload.ticksToReset());
+                buf.writeBoolean(payload.panicking());
+                buf.writeVarInt(payload.bloodSugar());
+                buf.writeInt(payload.sugarTrend());
+                buf.writeVarInt(payload.bandageTicks());
+                buf.writeVarInt(payload.sedativeTicks());
+                buf.writeVarInt(payload.allergyGuardTicks());
+                buf.writeVarInt(payload.inhalerTicks());
+                buf.writeVarInt(payload.splintTicks());
+                buf.writeVarInt(payload.elixirTicks());
+                buf.writeVarInt(payload.memoryTicks());
+            },
+            buf -> new DiseaseSyncPayload(
+                    IDS_CODEC.decode(buf),
+                    buf.readInt(),
+                    buf.readInt(),
+                    buf.readBoolean(),
+                    buf.readVarInt(),
+                    buf.readInt(),
+                    buf.readVarInt(),
+                    buf.readVarInt(),
+                    buf.readVarInt(),
+                    buf.readVarInt(),
+                    buf.readVarInt(),
+                    buf.readVarInt(),
+                    buf.readVarInt()));
 
     @Override
     public Type<? extends CustomPacketPayload> type() {

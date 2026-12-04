@@ -15,11 +15,19 @@
   "subtitles.diseases.syringe_inject": "Syringe injection",
   "subtitles.diseases.bandage_wrap": "Bandage wrapped",
   "subtitles.diseases.medicine_use": "Medicine takes effect",
+  "subtitles.diseases.nasal_spray": "Nasal spray mist",
+  "subtitles.diseases.inhaler_puff": "Inhaler puff",
+  "subtitles.diseases.splint_apply": "Splint applied",
   "itemGroup.diseases.medicine": "Diseases: Medicine",
   "item.diseases.glucometer": "Glucometer",
   "item.diseases.empty_syringe": "Empty Syringe",
   "item.diseases.insulin_syringe": "Insulin Syringe",
   "item.diseases.glucose_tablet": "Glucose Tablet",
   "item.diseases.bandage": "Sterile Bandage",
-  "item.diseases.sedative": "Calming Elixir"
+  "item.diseases.sedative": "Calming Elixir",
+  "item.diseases.nasal_drops": "Nasal Drops",
+  "item.diseases.inhaler": "Inhaler",
+  "item.diseases.splint": "Support Splint",
+  "item.diseases.herbal_elixir": "Herbal Elixir",
+  "item.diseases.memory_tablet": "Memory Tablet"
 }

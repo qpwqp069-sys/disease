@@ -65,6 +65,11 @@ public class DiseasesClient implements ClientModInitializer {
     private static volatile int sugarTrend = 0;
     private static volatile int bandageTicks = 0;
     private static volatile int sedativeTicks = 0;
+    private static volatile int allergyGuardTicks = 0;
+    private static volatile int inhalerTicks = 0;
+    private static volatile int splintTicks = 0;
+    private static volatile int elixirTicks = 0;
+    private static volatile int memoryTicks = 0;
 
     public static boolean isDeaf() {
         return diseases.contains(Disease.DEAFNESS);
@@ -109,6 +114,12 @@ public class DiseasesClient implements ClientModInitializer {
             sugarTrend = payload.sugarTrend();
             bandageTicks = payload.bandageTicks();
             sedativeTicks = payload.sedativeTicks();
+            allergyGuardTicks = payload.allergyGuardTicks();
+            inhalerTicks = payload.inhalerTicks();
+            splintTicks = payload.splintTicks();
+            elixirTicks = payload.elixirTicks();
+            memoryTicks = payload.memoryTicks();
+            AmnesiaTracker.active = out.contains(Disease.AMNESIA) && memoryTicks <= 0;
             if (!panicking) {
                 panicBeatTicks = 0;
             }
@@ -127,6 +138,7 @@ public class DiseasesClient implements ClientModInitializer {
             diseases = List.of();
             synced = false;
             AlexiaScrambler.active = false;
+            AmnesiaTracker.active = false;
             ArmlessTracker.ids = java.util.Set.of();
             StutterTracker.ids = java.util.Set.of();
             StutterTracker.currentSender = null;
@@ -139,6 +151,11 @@ public class DiseasesClient implements ClientModInitializer {
             sugarTrend = 0;
             bandageTicks = 0;
             sedativeTicks = 0;
+            allergyGuardTicks = 0;
+            inhalerTicks = 0;
+            splintTicks = 0;
+            elixirTicks = 0;
+            memoryTicks = 0;
             seizureTicks = 0;
             sleepTicks = 0;
             feverTicks = 0;
@@ -178,8 +195,8 @@ public class DiseasesClient implements ClientModInitializer {
             return;
         }
 
-        // Тремор: дрожит прицел (а при сильной гипогликемии от диабета — лёгкая дрожь от слабости)
-        if (list.contains(Disease.TREMOR)) {
+        // Тремор: дрожит прицел (если не действует травяной эликсир; при сильной гипогликемии — лёгкая дрожь от слабости)
+        if (list.contains(Disease.TREMOR) && elixirTicks <= 0) {
             shake(player, 0.5f);
         } else if (list.contains(Disease.DIABETES) && bloodSugar < 50 && !player.isCreative() && !player.isSpectator()) {
             shake(player, 0.35f);
@@ -286,8 +303,8 @@ public class DiseasesClient implements ClientModInitializer {
             }
         }
 
-        // Лихорадка: периодический озноб - камеру трясёт (бить и ломать при этом можно)
-        if (list.contains(Disease.FEVER)) {
+        // Лихорадка: периодический озноб - камеру трясёт (травяной эликсир временно успокаивает озноб)
+        if (list.contains(Disease.FEVER) && elixirTicks <= 0) {
             if (feverTicks > 0) {
                 feverTicks--;
                 shake(player, 2.2f);
@@ -297,6 +314,8 @@ public class DiseasesClient implements ClientModInitializer {
                 player.displayClientMessage(
                         Component.literal("Тебя бьёт озноб...").withStyle(ChatFormatting.GRAY), true);
             }
+        } else {
+            feverTicks = 0;
         }
 
         // Паническая атака: быстрое сердцебиение, пульсация краёв экрана и лёгкая дрожь в такт ударам
@@ -480,6 +499,21 @@ public class DiseasesClient implements ClientModInitializer {
         }
         if (sedativeTicks > 0) {
             extraLines.add(new StatusLine("Успокоит.: " + formatTime(sedativeTicks), 0xFF55FFFF));
+        }
+        if (allergyGuardTicks > 0) {
+            extraLines.add(new StatusLine("Капли: " + formatTime(allergyGuardTicks), 0xFF70E0FF));
+        }
+        if (inhalerTicks > 0) {
+            extraLines.add(new StatusLine("Ингалятор: " + formatTime(inhalerTicks), 0xFF55FFAA));
+        }
+        if (splintTicks > 0) {
+            extraLines.add(new StatusLine("Шина: " + formatTime(splintTicks), 0xFFFFAA55));
+        }
+        if (elixirTicks > 0) {
+            extraLines.add(new StatusLine("Эликсир: " + formatTime(elixirTicks), 0xFF88FF55));
+        }
+        if (memoryTicks > 0) {
+            extraLines.add(new StatusLine("Память: " + formatTime(memoryTicks), 0xFFD299FF));
         }
 
         String header = list.isEmpty() ? "Ваши болезни: нет" : "Ваши болезни:";

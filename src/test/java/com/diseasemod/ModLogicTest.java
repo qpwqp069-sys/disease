@@ -1,5 +1,6 @@
 package com.diseasemod;
 
+import com.diseasemod.client.AmnesiaTracker;
 import com.diseasemod.client.StutterTracker;
 import com.diseasemod.client.mixin.ChatComponentMixin;
 import com.diseasemod.client.mixin.ChatListenerMixin;
@@ -360,10 +361,57 @@ public class ModLogicTest {
         String clientMixins = new String(ModLogicTest.class.getResourceAsStream("/diseases.client.mixins.json").readAllBytes());
         assertTrue(clientMixins.contains("ChatComponentMixin"), "diseases.client.mixins.json must contain ChatComponentMixin");
         assertTrue(clientMixins.contains("ChatListenerMixin"), "diseases.client.mixins.json must contain ChatListenerMixin");
+        String[] amnesiaMixins = {
+                "DebugScreenOverlayMixin",
+                "CompassAngleStateMixin",
+                "MapRendererMixin",
+                "ClientWaypointManagerMixin"
+        };
+        for (String m : amnesiaMixins) {
+            assertTrue(clientMixins.contains(m), "diseases.client.mixins.json must contain " + m);
+            Class<?> cls = Class.forName("com.diseasemod.client.mixin." + m);
+            for (Method method : cls.getDeclaredMethods()) {
+                int mod = method.getModifiers();
+                if (Modifier.isStatic(mod) && !Modifier.isPrivate(mod)) {
+                    fail("Mixin " + m + " has non-private static method: " + method.getName());
+                }
+            }
+        }
     }
 
     @Test
-    public void testDiabetesSugarLogicAndPayload() {
+    public void testAmnesiaDiseaseAndF3Masking() {
+        assertEquals(39, Disease.values().length);
+        assertEquals(Disease.AMNESIA, Disease.byId("amnesia"));
+        assertFalse(AmnesiaTracker.isActive(), "AmnesiaTracker must default inactive without Minecraft client");
+
+        List<String> input = List.of(
+                "Minecraft 1.21.11",
+                "XYZ: 123.456 / 64.00000 / -789.123",
+                "Block: 123 64 -789",
+                "Chunk: 7 4 -50 [7 14 in r.0.-2.mca]",
+                "Section-relative: 11 00 13",
+                "Facing: north (Towards negative Z) (179.4 / 12.3)",
+                "Biome: minecraft:plains",
+                "\u00A7nTargeted Block: 123, 63, -788",
+                "\u00A7nTargeted Fluid: 120, 62, -790",
+                "CH S: 64 M: 64"
+        );
+        List<String> masked = AmnesiaTracker.filterDebugLines(input);
+        assertEquals("Minecraft 1.21.11", masked.get(0));
+        assertEquals("XYZ: ??? / ??? / ???", masked.get(1));
+        assertEquals("Block: ??? ??? ???", masked.get(2));
+        assertEquals("Chunk: ??? ??? ???", masked.get(3));
+        assertEquals("Section-relative: ??? ??? ???", masked.get(4));
+        assertEquals("Facing: ??? (??? / ???)", masked.get(5));
+        assertEquals("Biome: minecraft:plains", masked.get(6));
+        assertEquals("\u00A7nTargeted Block: ???, ???, ???", masked.get(7));
+        assertEquals("\u00A7nTargeted Fluid: ???, ???, ???", masked.get(8));
+        assertEquals("CH: ???", masked.get(9));
+    }
+
+    @Test
+    public void testDiabetesSugarLogicAndPayload() throws Exception {
         assertEquals(0, DiseaseManager.clampSugar(-25));
         assertEquals(100, DiseaseManager.clampSugar(100));
         assertEquals(250, DiseaseManager.clampSugar(400));
@@ -374,18 +422,31 @@ public class ModLogicTest {
         assertEquals("Повышен", DiseaseManager.sugarStatusLabel(160));
         assertEquals("Гипергликемия!", DiseaseManager.sugarStatusLabel(190));
 
+        Field critDmgField = DiseaseManager.class.getDeclaredField("DIABETES_CRIT_DAMAGE");
+        critDmgField.setAccessible(true);
+        assertEquals(2.0f, critDmgField.getFloat(null), 0.001f);
+
         DiseaseSyncPayload payload = new DiseaseSyncPayload(
-                List.of("diabetes", "hemophilia"), 1200, 90000, false, 135, 1, 3000, 1800);
+                List.of("diabetes", "amnesia"), 1200, 90000, false,
+                135, 1, 3000, 1800, 5000, 4000, 3600, 2400, 1200);
         assertEquals(135, payload.bloodSugar());
         assertEquals(1, payload.sugarTrend());
         assertEquals(3000, payload.bandageTicks());
         assertEquals(1800, payload.sedativeTicks());
+        assertEquals(5000, payload.allergyGuardTicks());
+        assertEquals(4000, payload.inhalerTicks());
+        assertEquals(3600, payload.splintTicks());
+        assertEquals(2400, payload.elixirTicks());
+        assertEquals(1200, payload.memoryTicks());
         assertNotNull(DiseaseSyncPayload.CODEC);
     }
 
     @Test
     public void testMedicineAssetsAndResourcesPresent() {
-        String[] itemNames = {"glucometer", "empty_syringe", "insulin_syringe", "glucose_tablet", "bandage", "sedative"};
+        String[] itemNames = {
+                "glucometer", "empty_syringe", "insulin_syringe", "glucose_tablet", "bandage", "sedative",
+                "nasal_drops", "inhaler", "splint", "herbal_elixir", "memory_tablet"
+        };
         for (String name : itemNames) {
             assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/items/" + name + ".json"),
                     "Missing client item def: " + name);
@@ -394,12 +455,19 @@ public class ModLogicTest {
             assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/textures/item/" + name + ".png"),
                     "Missing item texture: " + name);
         }
-        String[] sounds = {"glucometer_beep.ogg", "syringe_inject.ogg", "bandage_wrap1.ogg", "bandage_wrap2.ogg", "medicine_use.ogg"};
+        String[] sounds = {
+                "glucometer_beep.ogg", "syringe_inject.ogg", "bandage_wrap1.ogg", "bandage_wrap2.ogg", "medicine_use.ogg",
+                "nasal_spray.ogg", "inhaler_puff.ogg", "splint_apply1.ogg", "splint_apply2.ogg"
+        };
         for (String s : sounds) {
             assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/sounds/" + s),
                     "Missing OGG sound: " + s);
         }
-        String[] recipes = {"glucometer", "empty_syringe", "insulin_syringe_brown", "insulin_syringe_red", "glucose_tablet", "bandage", "sedative"};
+        String[] recipes = {
+                "glucometer", "empty_syringe", "insulin_syringe_brown", "insulin_syringe_red",
+                "glucose_tablet", "bandage", "sedative",
+                "nasal_drops", "inhaler", "splint", "herbal_elixir", "memory_tablet"
+        };
         for (String r : recipes) {
             assertNotNull(ModLogicTest.class.getResourceAsStream("/data/diseases/recipe/" + r + ".json"),
                     "Missing recipe: " + r);

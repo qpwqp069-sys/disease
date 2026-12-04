@@ -38,7 +38,8 @@ public enum Disease {
     BEE_DISRESPECT("bee_disrespect", "Неуважение к пчёлам", "Любая пчела, которая тебя видит, нападает сама."),
     SHORT_ARMS("short_arms", "Короткие руки", "Дистанция добычи снижена на 2 блока, удара — на 1.5 блока."),
     MUSCLE_WEAKNESS("muscle_weakness", "Мышечная слабость", "Блоки ломаются вдвое дольше, но бить можно нормально."),
-    HEART_DISEASE("heart_disease", "Порок сердца", "Максимум здоровья снижен до 7 сердец.");
+    HEART_DISEASE("heart_disease", "Порок сердца", "Максимум здоровья снижен до 7 сердец."),
+    AMNESIA("amnesia", "Амнезия", "Ты забыл дорогу: координаты в F3, компасы, карты и локатор не работают.");
 
     public final String id;
     public final String title;

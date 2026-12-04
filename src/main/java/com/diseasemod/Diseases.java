@@ -24,6 +24,12 @@ public class Diseases implements ModInitializer {
     public static final SoundEvent BANDAGE_WRAP_SOUND = SoundEvent.createVariableRangeEvent(BANDAGE_WRAP_ID);
     public static final Identifier MEDICINE_USE_ID = Identifier.fromNamespaceAndPath(MOD_ID, "medicine_use");
     public static final SoundEvent MEDICINE_USE_SOUND = SoundEvent.createVariableRangeEvent(MEDICINE_USE_ID);
+    public static final Identifier NASAL_SPRAY_ID = Identifier.fromNamespaceAndPath(MOD_ID, "nasal_spray");
+    public static final SoundEvent NASAL_SPRAY_SOUND = SoundEvent.createVariableRangeEvent(NASAL_SPRAY_ID);
+    public static final Identifier INHALER_PUFF_ID = Identifier.fromNamespaceAndPath(MOD_ID, "inhaler_puff");
+    public static final SoundEvent INHALER_PUFF_SOUND = SoundEvent.createVariableRangeEvent(INHALER_PUFF_ID);
+    public static final Identifier SPLINT_APPLY_ID = Identifier.fromNamespaceAndPath(MOD_ID, "splint_apply");
+    public static final SoundEvent SPLINT_APPLY_SOUND = SoundEvent.createVariableRangeEvent(SPLINT_APPLY_ID);
 
     @Override
     public void onInitialize() {
@@ -33,6 +39,9 @@ public class Diseases implements ModInitializer {
         Registry.register(BuiltInRegistries.SOUND_EVENT, SYRINGE_INJECT_ID, SYRINGE_INJECT_SOUND);
         Registry.register(BuiltInRegistries.SOUND_EVENT, BANDAGE_WRAP_ID, BANDAGE_WRAP_SOUND);
         Registry.register(BuiltInRegistries.SOUND_EVENT, MEDICINE_USE_ID, MEDICINE_USE_SOUND);
+        Registry.register(BuiltInRegistries.SOUND_EVENT, NASAL_SPRAY_ID, NASAL_SPRAY_SOUND);
+        Registry.register(BuiltInRegistries.SOUND_EVENT, INHALER_PUFF_ID, INHALER_PUFF_SOUND);
+        Registry.register(BuiltInRegistries.SOUND_EVENT, SPLINT_APPLY_ID, SPLINT_APPLY_SOUND);
         ModItems.register();
         PayloadTypeRegistry.playS2C().register(DiseaseSyncPayload.ID, DiseaseSyncPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(ArmlessSyncPayload.ID, ArmlessSyncPayload.CODEC);

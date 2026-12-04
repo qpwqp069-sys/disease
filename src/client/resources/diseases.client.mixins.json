@@ -8,7 +8,11 @@
     "SoundEngineMixin",
     "ArmorLayerMixin",
     "ChatComponentMixin",
-    "ChatListenerMixin"
+    "ChatListenerMixin",
+    "DebugScreenOverlayMixin",
+    "CompassAngleStateMixin",
+    "MapRendererMixin",
+    "ClientWaypointManagerMixin"
   ],
   "injectors": {
     "defaultRequire": 1
