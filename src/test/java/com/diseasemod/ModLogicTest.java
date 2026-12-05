@@ -1,7 +1,9 @@
 package com.diseasemod;
 
+import com.diseasemod.client.AlexiaScrambler;
 import com.diseasemod.client.AmnesiaTracker;
 import com.diseasemod.client.StutterTracker;
+import com.google.gson.JsonObject;
 import com.diseasemod.client.mixin.ChatComponentMixin;
 import com.diseasemod.client.mixin.ChatListenerMixin;
 import com.diseasemod.mixin.EnchantedAppleCureMixin;
@@ -474,5 +476,71 @@ public class ModLogicTest {
         }
         assertNotNull(ModLogicTest.class.getResourceAsStream("/data/diseases/damage_type/diabetes_low.json"));
         assertNotNull(ModLogicTest.class.getResourceAsStream("/data/diseases/damage_type/diabetes_high.json"));
+    }
+
+    @Test
+    public void testMedicineTimersPersistenceAndCreativeSuppression() throws Exception {
+        Class<?> playerStateClass = null;
+        for (Class<?> c : DiseaseManager.class.getDeclaredClasses()) {
+            if (c.getSimpleName().equals("PlayerState")) {
+                playerStateClass = c;
+                break;
+            }
+        }
+        assertNotNull(playerStateClass);
+        var ctor = playerStateClass.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        Object st = ctor.newInstance();
+
+        Method hasActive = DiseaseManager.class.getDeclaredMethod("hasActiveMedicineTimers", playerStateClass);
+        hasActive.setAccessible(true);
+        Method encode = DiseaseManager.class.getDeclaredMethod("encodeMedicineTimers", playerStateClass);
+        encode.setAccessible(true);
+        Method decode = DiseaseManager.class.getDeclaredMethod("decodeMedicineTimers", playerStateClass, JsonObject.class);
+        decode.setAccessible(true);
+
+        assertFalse((boolean) hasActive.invoke(null, st));
+        assertTrue(((JsonObject) encode.invoke(null, st)).isEmpty());
+
+        String[] fields = {"bandageTicks", "sedativeTicks", "allergyGuardTicks", "inhalerTicks", "splintTicks", "elixirTicks", "memoryTicks"};
+        int[] vals = {3600, 2400, 6000, 4800, 4800, 3600, 3600};
+        for (int i = 0; i < fields.length; i++) {
+            Field f = playerStateClass.getDeclaredField(fields[i]);
+            f.setAccessible(true);
+            f.setInt(st, vals[i]);
+        }
+
+        assertTrue((boolean) hasActive.invoke(null, st));
+        JsonObject encoded = (JsonObject) encode.invoke(null, st);
+        assertEquals(7, encoded.size());
+
+        Object restored = ctor.newInstance();
+        decode.invoke(null, restored, encoded);
+        for (int i = 0; i < fields.length; i++) {
+            Field f = playerStateClass.getDeclaredField(fields[i]);
+            f.setAccessible(true);
+            assertEquals(vals[i], f.getInt(restored), "Restored timer mismatch for " + fields[i]);
+        }
+
+        JsonObject negative = new JsonObject();
+        negative.addProperty("bandage", -42);
+        Object clamped = ctor.newInstance();
+        decode.invoke(null, clamped, negative);
+        Field bandageField = playerStateClass.getDeclaredField("bandageTicks");
+        bandageField.setAccessible(true);
+        assertEquals(0, bandageField.getInt(clamped));
+
+        // Verify AlexiaScrambler Creative/Spectator suppression flag without Minecraft singleton
+        boolean prevActive = AlexiaScrambler.active;
+        boolean prevSuspended = AlexiaScrambler.suspended;
+        try {
+            AlexiaScrambler.active = true;
+            AlexiaScrambler.suspended = true;
+            assertEquals('A', AlexiaScrambler.scramble('A'));
+            assertEquals('б', AlexiaScrambler.scramble('б'));
+        } finally {
+            AlexiaScrambler.active = prevActive;
+            AlexiaScrambler.suspended = prevSuspended;
+        }
     }
 }

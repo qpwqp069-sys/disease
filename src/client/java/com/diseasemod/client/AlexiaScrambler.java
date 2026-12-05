@@ -10,6 +10,8 @@ public final class AlexiaScrambler {
 
     /** Есть ли у игрока алексия/дислексия (ставится из DiseasesClient). */
     public static volatile boolean active = false;
+    /** Подавляется, когда игрок находится в Креативе или Спектаторе (выставляется клиентом). */
+    public static volatile boolean suspended = false;
     /** Временно отключает замену (чтобы наш собственный список болезней в HUD оставался читаемым). */
     public static volatile boolean exempt = false;
     /** true = дислексия: путается только часть букв (около трети), false = алексия: путаются все. */
@@ -18,7 +20,7 @@ public final class AlexiaScrambler {
     private AlexiaScrambler() {}
 
     public static int scramble(int codepoint) {
-        if (!active || exempt || !Character.isLetter(codepoint)) {
+        if (!active || suspended || exempt || !Character.isLetter(codepoint)) {
             return codepoint;
         }
         long bucket = System.currentTimeMillis() / 1500L;

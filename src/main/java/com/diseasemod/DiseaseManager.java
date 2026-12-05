@@ -299,9 +299,9 @@ public final class DiseaseManager {
             broadcastStutter(((ServerLevel) newPlayer.level()).getServer());
         });
 
-        // Немота: сообщения в чат блокируются
+        // Немота: сообщения в чат блокируются (кроме Креатива и Спектатора)
         ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, sender, params) -> {
-            if (state(sender).has(Disease.MUTENESS)) {
+            if (!sender.isCreative() && !sender.isSpectator() && state(sender).has(Disease.MUTENESS)) {
                 sender.displayClientMessage(
                         Component.literal("Ты нем и не можешь говорить!").withStyle(ChatFormatting.RED), true);
                 return false;
@@ -313,7 +313,7 @@ public final class DiseaseManager {
         // Событие срабатывает только для команд с чат-выводом, поэтому белый список не нужен.
         ServerMessageEvents.ALLOW_COMMAND_MESSAGE.register((message, source, params) -> {
             ServerPlayer sp = source.getPlayer();
-            if (sp != null && state(sp).has(Disease.MUTENESS)) {
+            if (sp != null && !sp.isCreative() && !sp.isSpectator() && state(sp).has(Disease.MUTENESS)) {
                 sp.displayClientMessage(
                         Component.literal("Ты нем и не можешь говорить!").withStyle(ChatFormatting.RED), true);
                 return false;
@@ -371,12 +371,13 @@ public final class DiseaseManager {
 
     // ===== Выдача болезней =====
     /**
-     * Проверяет совместимость болезни с уже имеющимися (5 пар несовместимостей):
+     * Проверяет совместимость болезни с уже имеющимися (6 пар несовместимостей):
      * 1. Карликовость / Гигантизм
      * 2. Алексия / Дислексия
      * 3. Немота / Заикание
      * 4. Слепота / Туннельное зрение
      * 5. Слепота / Куриная слепота
+     * 6. Анемия / Порок сердца
      */
     private static boolean isCompatible(PlayerState st, Disease candidate) {
         if (candidate == Disease.DWARFISM && st.has(Disease.GIGANTISM)) return false;
@@ -867,7 +868,7 @@ public final class DiseaseManager {
             }
             return;
         }
-        if (stack.is(ModItems.GLUCOSE_TABLET) || stack.is(ModItems.SEDATIVE)) {
+        if (stack.is(ModItems.GLUCOSE_TABLET) || stack.is(ModItems.SEDATIVE) || stack.is(ModItems.MEMORY_TABLET)) {
             return;
         }
         if (p.isCreative() || p.isSpectator()) {
@@ -1034,7 +1035,7 @@ public final class DiseaseManager {
         PlayerState st = state(p);
         st.allergyGuardTicks = Math.max(st.allergyGuardTicks, NASAL_DROPS_DURATION);
         st.exposureFlowers = 0;
-        if (!st.has(Disease.BLINDNESS)) {
+        if (!st.has(Disease.BLINDNESS) && (!st.has(Disease.ASTHMA) || st.inhalerTicks > 0)) {
             removeIfHidden(p, MobEffects.BLINDNESS);
         }
         st.panicking = st.exposureWater >= PANIC_AFTER || st.exposureTight >= PANIC_AFTER
@@ -1058,7 +1059,7 @@ public final class DiseaseManager {
         PlayerState st = state(p);
         st.inhalerTicks = Math.max(st.inhalerTicks, INHALER_DURATION);
         st.sprintTicks = 0;
-        if (!st.has(Disease.BLINDNESS)) {
+        if (!st.has(Disease.BLINDNESS) && (!st.has(Disease.ALLERGY) || st.allergyGuardTicks > 0 || st.sedativeTicks > 0)) {
             removeIfHidden(p, MobEffects.BLINDNESS);
         }
         ServerLevel lvl = (ServerLevel) p.level();
@@ -1307,11 +1308,11 @@ public final class DiseaseManager {
         }
     }
 
-    /** Сообщает всем клиентам список игроков, которые сейчас заикаются. */
+    /** Сообщает всем клиентам список игроков, которые сейчас заикаются (в Креативе и Спектаторе отключено). */
     public static void broadcastStutter(MinecraftServer server) {
         List<UUID> ids = new ArrayList<>();
         for (ServerPlayer q : server.getPlayerList().getPlayers()) {
-            if (state(q).has(Disease.STUTTER)) {
+            if (!q.isCreative() && !q.isSpectator() && state(q).has(Disease.STUTTER)) {
                 ids.add(q.getUUID());
             }
         }
@@ -1887,6 +1888,34 @@ public final class DiseaseManager {
         return server.getWorldPath(LevelResource.ROOT).resolve("diseases.json");
     }
 
+    private static boolean hasActiveMedicineTimers(PlayerState st) {
+        return st.bandageTicks > 0 || st.sedativeTicks > 0 || st.allergyGuardTicks > 0
+                || st.inhalerTicks > 0 || st.splintTicks > 0 || st.elixirTicks > 0 || st.memoryTicks > 0;
+    }
+
+    static JsonObject encodeMedicineTimers(PlayerState st) {
+        JsonObject obj = new JsonObject();
+        if (st.bandageTicks > 0) obj.addProperty("bandage", st.bandageTicks);
+        if (st.sedativeTicks > 0) obj.addProperty("sedative", st.sedativeTicks);
+        if (st.allergyGuardTicks > 0) obj.addProperty("allergyGuard", st.allergyGuardTicks);
+        if (st.inhalerTicks > 0) obj.addProperty("inhaler", st.inhalerTicks);
+        if (st.splintTicks > 0) obj.addProperty("splint", st.splintTicks);
+        if (st.elixirTicks > 0) obj.addProperty("elixir", st.elixirTicks);
+        if (st.memoryTicks > 0) obj.addProperty("memory", st.memoryTicks);
+        return obj;
+    }
+
+    static void decodeMedicineTimers(PlayerState st, JsonObject obj) {
+        if (obj == null) return;
+        if (obj.has("bandage")) st.bandageTicks = Math.max(0, obj.get("bandage").getAsInt());
+        if (obj.has("sedative")) st.sedativeTicks = Math.max(0, obj.get("sedative").getAsInt());
+        if (obj.has("allergyGuard")) st.allergyGuardTicks = Math.max(0, obj.get("allergyGuard").getAsInt());
+        if (obj.has("inhaler")) st.inhalerTicks = Math.max(0, obj.get("inhaler").getAsInt());
+        if (obj.has("splint")) st.splintTicks = Math.max(0, obj.get("splint").getAsInt());
+        if (obj.has("elixir")) st.elixirTicks = Math.max(0, obj.get("elixir").getAsInt());
+        if (obj.has("memory")) st.memoryTicks = Math.max(0, obj.get("memory").getAsInt());
+    }
+
     private static void load(MinecraftServer server) {
         STATES.clear();
         sinceReset = 0;
@@ -1908,6 +1937,9 @@ public final class DiseaseManager {
             JsonObject sugars = root.has("diabetesSugar") && root.get("diabetesSugar").isJsonObject()
                     ? root.getAsJsonObject("diabetesSugar")
                     : new JsonObject();
+            JsonObject timers = root.has("medicineTimers") && root.get("medicineTimers").isJsonObject()
+                    ? root.getAsJsonObject("medicineTimers")
+                    : new JsonObject();
             for (Map.Entry<String, JsonElement> e : players.entrySet()) {
                 try {
                     PlayerState st = new PlayerState();
@@ -1920,6 +1952,9 @@ public final class DiseaseManager {
                     if (sugars.has(e.getKey())) {
                         st.bloodSugar = clampSugar(sugars.get(e.getKey()).getAsInt());
                     }
+                    if (timers.has(e.getKey()) && timers.get(e.getKey()).isJsonObject()) {
+                        decodeMedicineTimers(st, timers.getAsJsonObject(e.getKey()));
+                    }
                     STATES.put(UUID.fromString(e.getKey()), st);
                 } catch (Exception ex) {
                     Diseases.LOGGER.warn("Битая запись в diseases.json, пропущена: {}", e.getKey());
@@ -1931,13 +1966,14 @@ public final class DiseaseManager {
     }
 
     private static void save(MinecraftServer server) {
-        STATES.values().removeIf(st -> st.diseases.isEmpty());
+        STATES.values().removeIf(st -> st.diseases.isEmpty() && !hasActiveMedicineTimers(st));
         try {
             JsonObject root = new JsonObject();
             root.addProperty("sinceReset", sinceReset);
             root.addProperty("nextIn", globalTimer);
             JsonObject players = new JsonObject();
             JsonObject sugars = new JsonObject();
+            JsonObject timers = new JsonObject();
             for (Map.Entry<UUID, PlayerState> e : STATES.entrySet()) {
                 JsonArray arr = new JsonArray();
                 for (Disease d : e.getValue().diseases) {
@@ -1948,10 +1984,17 @@ public final class DiseaseManager {
                 if (e.getValue().has(Disease.DIABETES)) {
                     sugars.addProperty(uuidStr, e.getValue().bloodSugar);
                 }
+                JsonObject playerTimers = encodeMedicineTimers(e.getValue());
+                if (!playerTimers.isEmpty()) {
+                    timers.add(uuidStr, playerTimers);
+                }
             }
             root.add("players", players);
             if (!sugars.isEmpty()) {
                 root.add("diabetesSugar", sugars);
+            }
+            if (!timers.isEmpty()) {
+                root.add("medicineTimers", timers);
             }
             Path file = file(server);
             Path tmp = file.resolveSibling("diseases.json.tmp");

@@ -71,8 +71,13 @@ public class DiseasesClient implements ClientModInitializer {
     private static volatile int elixirTicks = 0;
     private static volatile int memoryTicks = 0;
 
+    private static boolean isEffectsEnabled(LocalPlayer player) {
+        return player != null && !player.isCreative() && !player.isSpectator();
+    }
+
     public static boolean isDeaf() {
-        return diseases.contains(Disease.DEAFNESS);
+        Minecraft mc = Minecraft.getInstance();
+        return diseases.contains(Disease.DEAFNESS) && isEffectsEnabled(mc.player);
     }
 
     // Звуки для шизофрении (слышит только сам игрок)
@@ -138,6 +143,7 @@ public class DiseasesClient implements ClientModInitializer {
             diseases = List.of();
             synced = false;
             AlexiaScrambler.active = false;
+            AlexiaScrambler.suspended = false;
             AmnesiaTracker.active = false;
             ArmlessTracker.ids = java.util.Set.of();
             StutterTracker.ids = java.util.Set.of();
@@ -181,6 +187,9 @@ public class DiseasesClient implements ClientModInitializer {
 
     // ===== Клиентские эффекты болезней =====
     private static void clientTick(Minecraft mc) {
+        LocalPlayer player = mc.player;
+        boolean effectsEnabled = isEffectsEnabled(player);
+        AlexiaScrambler.suspended = !effectsEnabled;
         updateDeafness(mc);
         if (bannerTicks > 0) {
             bannerTicks--;
@@ -188,9 +197,16 @@ public class DiseasesClient implements ClientModInitializer {
         if (panicPulse > 0) {
             panicPulse--;
         }
-        LocalPlayer player = mc.player;
+        if (!effectsEnabled) {
+            seizureTicks = 0;
+            sleepTicks = 0;
+            feverTicks = 0;
+            panicBeatTicks = 0;
+            panicPulse = 0;
+            return;
+        }
         List<Disease> list = diseases;
-        if (player == null || list.isEmpty() || mc.isPaused()
+        if (list.isEmpty() || mc.isPaused()
                 || (mc.screen != null && !(mc.screen instanceof ChatScreen))) {
             return;
         }
@@ -198,7 +214,7 @@ public class DiseasesClient implements ClientModInitializer {
         // Тремор: дрожит прицел (если не действует травяной эликсир; при сильной гипогликемии — лёгкая дрожь от слабости)
         if (list.contains(Disease.TREMOR) && elixirTicks <= 0) {
             shake(player, 0.5f);
-        } else if (list.contains(Disease.DIABETES) && bloodSugar < 50 && !player.isCreative() && !player.isSpectator()) {
+        } else if (list.contains(Disease.DIABETES) && bloodSugar < 50) {
             shake(player, 0.35f);
         }
 
@@ -371,12 +387,14 @@ public class DiseasesClient implements ClientModInitializer {
         if (!synced) {
             return;
         }
+        boolean effectsEnabled = isEffectsEnabled(mc.player);
+        AlexiaScrambler.suspended = !effectsEnabled;
 
-        // Виньетки — часть "зрения", а не интерфейса: F1 их не отключает.
-        if (diseases.contains(Disease.TUNNEL_VISION)) {
+        // Виньетки — часть "зрения", а не интерфейса: F1 их не отключает (в Креативе/Спектаторе не рисуются).
+        if (effectsEnabled && diseases.contains(Disease.TUNNEL_VISION)) {
             drawTunnelVision(graphics);
         }
-        if (panicPulse > 0) {
+        if (effectsEnabled && panicPulse > 0) {
             drawPanicPulse(graphics);
         }
 

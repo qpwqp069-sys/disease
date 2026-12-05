@@ -2,14 +2,14 @@
 
 [![Minecraft](https://img.shields.io/badge/Minecraft-1.21.11-brightgreen.svg)](https://minecraft.net/)
 [![Fabric](https://img.shields.io/badge/Fabric-0.20.1+-blue.svg)](https://fabricmc.net/)
-[![Mod Version](https://img.shields.io/badge/Version-1.5.0_Amnesia_%26_Medicine-orange.svg)](https://github.com/qpwqp069-sys/disease/releases/tag/v1.5.0)
+[![Mod Version](https://img.shields.io/badge/Version-1.5.1_Amnesia_%26_Medicine-orange.svg)](https://github.com/qpwqp069-sys/disease/releases/tag/v1.5.1)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-> [!WARNING]
-> **Ранняя тестовая версия (`1.5.0`):** это предварительная, не до конца отшлифованная сборка, выпущенная в спешке для проверки новых механик. Возможны мелкие недочёты баланса и доработки в следующих патчах.
+> [!NOTE]
+> **Стабильный отполированный релиз (`1.5.1`):** в отличие от ранней сборки `1.5.0`, эта версия полностью перепроверена и отполирована — исправлены все найденные недочёты (иммунитет Креатива/Спектатора для всех болезней, сохранение таймеров лекарств в `diseases.json`, корректная работа Таблетки памяти при Диабете и раздельное снятие слепоты Каплями/Ингалятором), вероятность багов минимальна.
 
-> 📥 **[Скачать готовый мод: diseaseRebalance-1.5.0.jar](https://github.com/qpwqp069-sys/disease/releases/download/v1.5.0/diseaseRebalance-1.5.0.jar)**  
-> 📦 **[Страница релиза v1.5.0](https://github.com/qpwqp069-sys/disease/releases/tag/v1.5.0)**
+> 📥 **[Скачать готовый мод: diseaseRebalance-1.5.1.jar](https://github.com/qpwqp069-sys/disease/releases/download/v1.5.1/diseaseRebalance-1.5.1.jar)**  
+> 📦 **[Страница релиза v1.5.1](https://github.com/qpwqp069-sys/disease/releases/tag/v1.5.1)**
 
 **Diseases Rebalance** — один из самых масштабных модов по глубокой переработке игровых механик выживания для **Minecraft 1.21.11 (Fabric)**, написанный с нуля без заимствования чужого кода.  
 Вдохновлён идеей с канала ютубера **leafxup**, при этом все механики, физиология, сетевая синхронизация, крафты, 16×16-текстуры, кастомный звуковой движок, обработка текста и рендер-миксины реализованы полностью самостоятельно.
@@ -136,7 +136,7 @@
 - **Java:** 21+ *(для запуска игры)* / JDK 25 *(для сборки из исходников)*
 
 ### Установка:
-1. Скачайте **`diseaseRebalance-1.5.0.jar`** со страницы [Releases](https://github.com/qpwqp069-sys/disease/releases/tag/v1.5.0).
+1. Скачайте **`diseaseRebalance-1.5.1.jar`** со страницы [Releases](https://github.com/qpwqp069-sys/disease/releases/tag/v1.5.1).
 2. Поместите файл в папку `.minecraft/mods/` **на клиенте и на сервере** (при сетевой игре или LAN мод должен быть установлен у всех участников).
 
 ---
@@ -152,7 +152,7 @@ $env:JAVA_HOME = "C:\Program Files\Java\jdk-25"
 ./gradlew clean test build
 ```
 
-Готовый архив мода: `build/libs/diseaseRebalance-1.5.0.jar`.
+Готовый архив мода: `build/libs/diseaseRebalance-1.5.1.jar`.
 
 ---
 
