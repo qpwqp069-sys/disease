@@ -26,6 +26,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvent;
@@ -51,12 +52,11 @@ public class DiseasesClient implements ClientModInitializer {
     private static int hiccupCooldown = 400;
     private static int tickAge = 0;
     private static final int BANNER_TOTAL = 100; // баннер висит 5 секунд
-    private static String bannerTitle = "";
+    private static String bannerTitleKey = "";
     private static int bannerTicks = 0;
     private static int paranoiaCooldown = 1500;
     private static int feverCooldown = 900;
     private static int feverTicks = 0;
-    private static final String[] PARANOIA_NAMES = {"Herobrine", "Entity_303", "Он", "Кто-то"};
     private static boolean lastDeaf = false;
     private static volatile boolean panicking = false;
     private static int panicBeatTicks = 0;
@@ -104,7 +104,7 @@ public class DiseasesClient implements ClientModInitializer {
             if (synced) {
                 for (Disease d : out) {
                     if (!old.contains(d)) {
-                        bannerTitle = d.title;
+                        bannerTitleKey = d.titleKey();
                         bannerTicks = BANNER_TOTAL;
                     }
                 }
@@ -149,7 +149,7 @@ public class DiseasesClient implements ClientModInitializer {
             StutterTracker.ids = java.util.Set.of();
             StutterTracker.currentSender = null;
             bannerTicks = 0;
-            bannerTitle = "";
+            bannerTitleKey = "";
             panicking = false;
             panicBeatTicks = 0;
             panicPulse = 0;
@@ -274,7 +274,7 @@ public class DiseasesClient implements ClientModInitializer {
                 epilepsyCooldown = 1200 + RNG.nextInt(3600);
                 seizureTicks = 80;
                 player.displayClientMessage(
-                        Component.literal("Приступ эпилепсии!").withStyle(ChatFormatting.RED), true);
+                        Component.translatable("msg.diseases.epilepsy_seizure").withStyle(ChatFormatting.RED), true);
             }
         }
 
@@ -289,7 +289,7 @@ public class DiseasesClient implements ClientModInitializer {
                 narcoCooldown = 1200 + RNG.nextInt(3600);
                 sleepTicks = 100;
                 player.displayClientMessage(
-                        Component.literal("Ты внезапно засыпаешь...").withStyle(ChatFormatting.GRAY), true);
+                        Component.translatable("msg.diseases.narcolepsy_sleep").withStyle(ChatFormatting.GRAY), true);
             }
         }
 
@@ -307,9 +307,9 @@ public class DiseasesClient implements ClientModInitializer {
         // Паранойя: ложное сообщение "кто-то присоединился к игре" и звук рядом
         if (list.contains(Disease.PARANOIA) && --paranoiaCooldown <= 0) {
             paranoiaCooldown = 1200 + RNG.nextInt(2400);
-            String who = PARANOIA_NAMES[RNG.nextInt(PARANOIA_NAMES.length)];
+            Component who = Component.translatable("paranoia.diseases.name." + (1 + RNG.nextInt(4)));
             player.displayClientMessage(
-                    Component.literal(who + " присоединился к игре").withStyle(ChatFormatting.YELLOW), false);
+                    Component.translatable("multiplayer.player.joined", who).withStyle(ChatFormatting.YELLOW), false);
             ClientLevel lvl = mc.level;
             if (lvl != null) {
                 double ang = RNG.nextDouble() * Math.PI * 2;
@@ -328,7 +328,7 @@ public class DiseasesClient implements ClientModInitializer {
                 feverCooldown = 400 + RNG.nextInt(600);
                 feverTicks = 120;
                 player.displayClientMessage(
-                        Component.literal("Тебя бьёт озноб...").withStyle(ChatFormatting.GRAY), true);
+                        Component.translatable("msg.diseases.fever_chills").withStyle(ChatFormatting.GRAY), true);
             }
         } else {
             feverTicks = 0;
@@ -429,8 +429,9 @@ public class DiseasesClient implements ClientModInitializer {
         if (a < 8) {
             return;
         }
-        String head = "Новая болезнь";
-        int w = Math.max(font.width(head), font.width(bannerTitle)) + 28;
+        String head = I18n.get("hud.diseases.banner_title");
+        String title = bannerTitleKey.isEmpty() ? "" : I18n.get(bannerTitleKey);
+        int w = Math.max(font.width(head), font.width(title)) + 28;
         int cx = graphics.guiWidth() / 2;
         int x1 = cx - w / 2;
         int y1 = 22;
@@ -445,7 +446,7 @@ public class DiseasesClient implements ClientModInitializer {
         AlexiaScrambler.exempt = true;
         try {
             graphics.drawString(font, head, cx - font.width(head) / 2, y1 + 6, (a << 24) | 0xAAAAAA, true);
-            graphics.drawString(font, bannerTitle, cx - font.width(bannerTitle) / 2, y1 + 17,
+            graphics.drawString(font, title, cx - font.width(title) / 2, y1 + 17,
                     (a << 24) | 0xFF5555, true);
         } finally {
             AlexiaScrambler.exempt = false;
@@ -503,47 +504,52 @@ public class DiseasesClient implements ClientModInitializer {
                     : (bloodSugar >= 55 && bloodSugar < 180 ? 0xFFFFFF55 : 0xFFFF5555);
             if (hasGlucometer(mc.player)) {
                 String arrow = sugarTrend > 0 ? "↑" : (sugarTrend < 0 ? "↓" : "→");
-                extraLines.add(new StatusLine("Сахар: " + bloodSugar + " мг/дл " + arrow, col));
+                extraLines.add(new StatusLine(
+                        I18n.get("hud.diseases.sugar_exact", String.valueOf(bloodSugar), arrow), col));
             } else {
-                String feeling = bloodSugar < 55 ? "резкая слабость!"
-                        : (bloodSugar < DiseaseManager.SUGAR_NORM_LOW ? "хочется сладкого"
-                        : (bloodSugar <= DiseaseManager.SUGAR_NORM_HIGH ? "самочувствие норм"
-                        : (bloodSugar < 180 ? "лёгкая жажда" : "сильная тошнота!")));
-                extraLines.add(new StatusLine("Сахар: " + feeling, col));
+                String feelingKey = bloodSugar < 55 ? "hud.diseases.feeling.weakness"
+                        : (bloodSugar < DiseaseManager.SUGAR_NORM_LOW ? "hud.diseases.feeling.sweet"
+                        : (bloodSugar <= DiseaseManager.SUGAR_NORM_HIGH ? "hud.diseases.feeling.normal"
+                        : (bloodSugar < 180 ? "hud.diseases.feeling.thirst" : "hud.diseases.feeling.nausea")));
+                extraLines.add(new StatusLine(
+                        I18n.get("hud.diseases.sugar_feeling", I18n.get(feelingKey)), col));
             }
         }
         if (bandageTicks > 0) {
-            extraLines.add(new StatusLine("Бинт: " + formatTime(bandageTicks), 0xFF55FF55));
+            extraLines.add(new StatusLine(I18n.get("hud.diseases.timer.bandage", formatTime(bandageTicks)), 0xFF55FF55));
         }
         if (sedativeTicks > 0) {
-            extraLines.add(new StatusLine("Успокоит.: " + formatTime(sedativeTicks), 0xFF55FFFF));
+            extraLines.add(new StatusLine(I18n.get("hud.diseases.timer.sedative", formatTime(sedativeTicks)), 0xFF55FFFF));
         }
         if (allergyGuardTicks > 0) {
-            extraLines.add(new StatusLine("Капли: " + formatTime(allergyGuardTicks), 0xFF70E0FF));
+            extraLines.add(new StatusLine(I18n.get("hud.diseases.timer.nasal", formatTime(allergyGuardTicks)), 0xFF70E0FF));
         }
         if (inhalerTicks > 0) {
-            extraLines.add(new StatusLine("Ингалятор: " + formatTime(inhalerTicks), 0xFF55FFAA));
+            extraLines.add(new StatusLine(I18n.get("hud.diseases.timer.inhaler", formatTime(inhalerTicks)), 0xFF55FFAA));
         }
         if (splintTicks > 0) {
-            extraLines.add(new StatusLine("Шина: " + formatTime(splintTicks), 0xFFFFAA55));
+            extraLines.add(new StatusLine(I18n.get("hud.diseases.timer.splint", formatTime(splintTicks)), 0xFFFFAA55));
         }
         if (elixirTicks > 0) {
-            extraLines.add(new StatusLine("Эликсир: " + formatTime(elixirTicks), 0xFF88FF55));
+            extraLines.add(new StatusLine(I18n.get("hud.diseases.timer.elixir", formatTime(elixirTicks)), 0xFF88FF55));
         }
         if (memoryTicks > 0) {
-            extraLines.add(new StatusLine("Память: " + formatTime(memoryTicks), 0xFFD299FF));
+            extraLines.add(new StatusLine(I18n.get("hud.diseases.timer.memory", formatTime(memoryTicks)), 0xFFD299FF));
         }
 
-        String header = list.isEmpty() ? "Ваши болезни: нет" : "Ваши болезни:";
+        String header = I18n.get(list.isEmpty() ? "hud.diseases.header_empty" : "hud.diseases.header");
         int rowH = 10;
         int extraH = extraLines.isEmpty() ? 0 : 4 + extraLines.size() * rowH;
         int maxRows = Math.max(4, (virtualH - 24 - extraH) / rowH);
         int rows = Math.min(list.size(), maxRows);
         int cols = list.isEmpty() ? 0 : (list.size() + maxRows - 1) / maxRows;
 
+        List<String> localizedTitles = new ArrayList<>(list.size());
         int textW = 0;
         for (Disease d : list) {
-            textW = Math.max(textW, font.width(d.title));
+            String title = I18n.get(d.titleKey());
+            localizedTitles.add(title);
+            textW = Math.max(textW, font.width(title));
         }
         int colW = textW + 7 + 10; // маркер + текст + отступ
         int contentW = Math.max(font.width(header), cols * colW - 10);
@@ -565,7 +571,7 @@ public class DiseasesClient implements ClientModInitializer {
             int x = x1 + 6 + col * colW;
             int y = y1 + 20 + row * rowH;
             graphics.fill(x, y + 2, x + 3, y + 7, 0xFFFF5555);
-            graphics.drawString(font, list.get(i).title, x + 7, y, 0xFFFF7777, true);
+            graphics.drawString(font, localizedTitles.get(i), x + 7, y, 0xFFFF7777, true);
         }
 
         if (!extraLines.isEmpty()) {
@@ -592,8 +598,11 @@ public class DiseasesClient implements ClientModInitializer {
             }
         }
         int ry1 = Math.max(4, (int) Math.ceil(effectBottom / s));
-        String next = ticksToNext < 0 ? "Все болезни получены" : "Новая болезнь через " + formatTime(ticksToNext);
-        String reset = "Сброс болезней через " + String.format(Locale.ROOT, "%.1f", ticksToReset / 24000.0) + " дн.";
+        String next = ticksToNext < 0
+                ? I18n.get("hud.diseases.next_all")
+                : I18n.get("hud.diseases.next_in", formatTime(ticksToNext));
+        String reset = I18n.get("hud.diseases.reset_in",
+                String.format(Locale.ROOT, "%.1f", ticksToReset / 24000.0));
         int rw = Math.max(font.width(next), font.width(reset)) + 12;
         int rx2 = virtualW - 4;
         int rx1 = rx2 - rw;

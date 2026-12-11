@@ -2,13 +2,13 @@
 	"schemaVersion": 1,
 	"id": "diseases",
 	"version": "${version}",
-	"name": "Diseases Rebalance",
+	"name": "Disease Localization",
 	"description": "Random real-life-style diseases every 6-8 minutes with unique debuffs.",
 	"authors": [
 		"qpwqp (qpwqp069-sys)"
 	],
 	"contact": {
-		"homepage": "https://github.com/qpwqp069-sys/disease",
+		"homepage": "https://portfolio.qpwqp.workers.dev",
 		"sources": "https://github.com/qpwqp069-sys/disease"
 	},
 	"license": "MIT",

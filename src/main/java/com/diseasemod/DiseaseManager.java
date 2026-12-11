@@ -176,12 +176,20 @@ public final class DiseaseManager {
         return Math.max(MIN_SUGAR, Math.min(MAX_SUGAR, value));
     }
 
+    public static String sugarStatusKey(int sugar) {
+        if (sugar < 55) return "status.diseases.sugar.hypo";
+        if (sugar < SUGAR_NORM_LOW) return "status.diseases.sugar.low";
+        if (sugar <= SUGAR_NORM_HIGH) return "status.diseases.sugar.normal";
+        if (sugar < 180) return "status.diseases.sugar.high";
+        return "status.diseases.sugar.hyper";
+    }
+
     public static String sugarStatusLabel(int sugar) {
-        if (sugar < 55) return "Гипогликемия!";
-        if (sugar < SUGAR_NORM_LOW) return "Понижен";
-        if (sugar <= SUGAR_NORM_HIGH) return "Норма";
-        if (sugar < 180) return "Повышен";
-        return "Гипергликемия!";
+        if (sugar < 55) return "Hypoglycemia!";
+        if (sugar < SUGAR_NORM_LOW) return "Low";
+        if (sugar <= SUGAR_NORM_HIGH) return "Normal";
+        if (sugar < 180) return "High";
+        return "Hyperglycemia!";
     }
 
     private static Map<Item, Integer> buildFoodSugarMap() {
@@ -303,7 +311,7 @@ public final class DiseaseManager {
         ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, sender, params) -> {
             if (!sender.isCreative() && !sender.isSpectator() && state(sender).has(Disease.MUTENESS)) {
                 sender.displayClientMessage(
-                        Component.literal("Ты нем и не можешь говорить!").withStyle(ChatFormatting.RED), true);
+                        Component.translatable("msg.diseases.mute_blocked").withStyle(ChatFormatting.RED), true);
                 return false;
             }
             return true;
@@ -315,7 +323,7 @@ public final class DiseaseManager {
             ServerPlayer sp = source.getPlayer();
             if (sp != null && !sp.isCreative() && !sp.isSpectator() && state(sp).has(Disease.MUTENESS)) {
                 sp.displayClientMessage(
-                        Component.literal("Ты нем и не можешь говорить!").withStyle(ChatFormatting.RED), true);
+                        Component.translatable("msg.diseases.mute_blocked").withStyle(ChatFormatting.RED), true);
                 return false;
             }
             return true;
@@ -398,26 +406,26 @@ public final class DiseaseManager {
         return true;
     }
 
-    private static String incompatibleReason(PlayerState st, Disease d) {
+    private static String incompatibleReasonKey(PlayerState st, Disease d) {
         if ((d == Disease.DWARFISM && st.has(Disease.GIGANTISM)) || (d == Disease.GIGANTISM && st.has(Disease.DWARFISM))) {
-            return "Карликовость и Гигантизм взаимоисключаемы.";
+            return "incompat.diseases.dwarfism_gigantism";
         }
         if ((d == Disease.ALEXIA && st.has(Disease.DYSLEXIA)) || (d == Disease.DYSLEXIA && st.has(Disease.ALEXIA))) {
-            return "Алексия и Дислексия несовместимы (Алексия уже заменяет весь текст).";
+            return "incompat.diseases.alexia_dyslexia";
         }
         if ((d == Disease.MUTENESS && st.has(Disease.STUTTER)) || (d == Disease.STUTTER && st.has(Disease.MUTENESS))) {
-            return "Немота и Заикание несовместимы (при Немоте чат заблокирован).";
+            return "incompat.diseases.muteness_stutter";
         }
         if ((d == Disease.BLINDNESS && st.has(Disease.TUNNEL_VISION)) || (d == Disease.TUNNEL_VISION && st.has(Disease.BLINDNESS))) {
-            return "Слепота и Туннельное зрение несовместимы (Слепота уже затемняет обзор).";
+            return "incompat.diseases.blindness_tunnel_vision";
         }
         if ((d == Disease.BLINDNESS && st.has(Disease.NIGHT_BLINDNESS)) || (d == Disease.NIGHT_BLINDNESS && st.has(Disease.BLINDNESS))) {
-            return "Слепота и Куриная слепота несовместимы.";
+            return "incompat.diseases.blindness_night_blindness";
         }
         if ((d == Disease.ANEMIA && st.has(Disease.HEART_DISEASE)) || (d == Disease.HEART_DISEASE && st.has(Disease.ANEMIA))) {
-            return "Анемия и Порок сердца несовместимы (обе болезни уменьшают здоровье).";
+            return "incompat.diseases.anemia_heart_disease";
         }
-        return "Несовместимо с уже имеющейся болезнью.";
+        return "incompat.diseases.generic";
     }
 
     private static List<Disease> availableDiseases(PlayerState st) {
@@ -445,9 +453,10 @@ public final class DiseaseManager {
             st.sugarTrendTicks = 0;
         }
         syncAttributes(p, st);
-        p.sendSystemMessage(Component.literal("[Болезнь] ").withStyle(ChatFormatting.RED)
-                .append(Component.literal(d.title).withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
-                .append(Component.literal(" - " + d.description).withStyle(ChatFormatting.GRAY)));
+        p.sendSystemMessage(Component.translatable("msg.diseases.granted_prefix").withStyle(ChatFormatting.RED)
+                .append(Component.translatable(d.titleKey()).withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
+                .append(Component.literal(" - ").withStyle(ChatFormatting.GRAY))
+                .append(Component.translatable(d.descriptionKey()).withStyle(ChatFormatting.GRAY)));
         sync(p);
         if (d == Disease.NO_LEFT_HAND) {
             broadcastArmless(((ServerLevel) p.level()).getServer());
@@ -582,7 +591,7 @@ public final class DiseaseManager {
         broadcastArmless(server);
         broadcastStutter(server);
         server.getPlayerList().broadcastSystemMessage(
-                Component.literal("Прошло 5 дней: все болезни отступили.").withStyle(ChatFormatting.GREEN), false);
+                Component.translatable("msg.diseases.five_days_reset").withStyle(ChatFormatting.GREEN), false);
     }
 
     // ===== Синхронизация с клиентом =====
@@ -699,7 +708,7 @@ public final class DiseaseManager {
                     st.sprintTicks = 0;
                     p.addEffect(new MobEffectInstance(MobEffects.BLINDNESS, 80, 0, false, false, false));
                     p.displayClientMessage(
-                            Component.literal("Приступ астмы! Нечем дышать...").withStyle(ChatFormatting.RED), true);
+                            Component.translatable("msg.diseases.asthma_attack").withStyle(ChatFormatting.RED), true);
                 }
             } else if (st.sprintTicks > 0 && p.tickCount % 10 == 0) {
                 st.sprintTicks--;
@@ -737,7 +746,7 @@ public final class DiseaseManager {
                     p.drop(copy, false);
                 }
                 p.displayClientMessage(
-                        Component.literal("У тебя нет левой руки!").withStyle(ChatFormatting.RED), true);
+                        Component.translatable("msg.diseases.no_left_hand").withStyle(ChatFormatting.RED), true);
             }
         }
 
@@ -753,7 +762,7 @@ public final class DiseaseManager {
         if (st.has(Disease.INSOMNIA) && st.elixirTicks == 0 && p.isSleeping()) {
             p.stopSleeping();
             p.displayClientMessage(
-                    Component.literal("Ты не можешь уснуть...").withStyle(ChatFormatting.GRAY), true);
+                    Component.translatable("msg.diseases.cant_sleep").withStyle(ChatFormatting.GRAY), true);
         }
 
         // Фобии и аллергия (темнота, а при долгом пребывании - урон)
@@ -763,11 +772,11 @@ public final class DiseaseManager {
         if (st.has(Disease.HEMOPHILIA) && p.tickCount > 0 && p.tickCount % 2400 == 0) {
             if (st.bandageTicks > 0) {
                 p.displayClientMessage(
-                        Component.literal("Бинт сдержал кровотечение!").withStyle(ChatFormatting.GREEN), true);
+                        Component.translatable("msg.diseases.hemophilia_blocked").withStyle(ChatFormatting.GREEN), true);
             } else {
                 p.addEffect(new MobEffectInstance(MobEffects.POISON, 60, 0, false, false, false));
                 p.displayClientMessage(
-                        Component.literal("Открылось кровотечение!").withStyle(ChatFormatting.DARK_RED), true);
+                        Component.translatable("msg.diseases.hemophilia_bleed").withStyle(ChatFormatting.DARK_RED), true);
             }
         }
 
@@ -775,7 +784,7 @@ public final class DiseaseManager {
         if (st.has(Disease.ANEMIA) && p.tickCount > 0 && p.tickCount % 800 == 0) {
             p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 80, 0, false, false, false));
             p.displayClientMessage(
-                    Component.literal("Темнеет в глазах...").withStyle(ChatFormatting.GRAY), true);
+                    Component.translatable("msg.diseases.anemia_darkness").withStyle(ChatFormatting.GRAY), true);
         }
 
     }
@@ -817,7 +826,7 @@ public final class DiseaseManager {
             }
             if (p.tickCount % 100 == 0) {
                 p.displayClientMessage(
-                        Component.literal("Гипогликемия! Срочно съешь сладкое или глюкозу!").withStyle(ChatFormatting.RED),
+                        Component.translatable("msg.diseases.diabetes_hypo").withStyle(ChatFormatting.RED),
                         true);
             }
             if (sugar < 30) {
@@ -827,7 +836,7 @@ public final class DiseaseManager {
             p.addEffect(new MobEffectInstance(MobEffects.WEAKNESS, 60, 0, false, false, false));
             if (p.tickCount % 300 == 0) {
                 p.displayClientMessage(
-                        Component.literal("Сахар падает (" + sugar + ") — стоит перекусить сладким.")
+                        Component.translatable("msg.diseases.diabetes_falling", String.valueOf(sugar))
                                 .withStyle(ChatFormatting.YELLOW),
                         true);
             }
@@ -835,7 +844,7 @@ public final class DiseaseManager {
             p.addEffect(new MobEffectInstance(MobEffects.HUNGER, 60, 0, false, false, false));
             if (p.tickCount % 300 == 0) {
                 p.displayClientMessage(
-                        Component.literal("Сахар повышен — воздержись от сладкого.")
+                        Component.translatable("msg.diseases.diabetes_high")
                                 .withStyle(ChatFormatting.YELLOW),
                         true);
             }
@@ -844,7 +853,7 @@ public final class DiseaseManager {
             p.addEffect(new MobEffectInstance(MobEffects.HUNGER, 60, 1, false, false, false));
             if (p.tickCount % 100 == 0) {
                 p.displayClientMessage(
-                        Component.literal("Гипергликемия! Нужен укол инсулина!").withStyle(ChatFormatting.RED),
+                        Component.translatable("msg.diseases.diabetes_hyper").withStyle(ChatFormatting.RED),
                         true);
             }
             if (sugar >= 205) {
@@ -891,11 +900,11 @@ public final class DiseaseManager {
         }
         PlayerState st = state(p);
         if (st.has(Disease.DIABETES)) {
-            adjustSugar(p, st, 32, "Торт резко поднял сахар!");
+            adjustSugar(p, st, 32, "msg.diseases.cake_spike");
         }
     }
 
-    private static void adjustSugar(ServerPlayer p, PlayerState st, int delta, String optionalHint) {
+    private static void adjustSugar(ServerPlayer p, PlayerState st, int delta, String optionalHintKey) {
         int before = st.bloodSugar;
         st.bloodSugar = clampSugar(before + delta);
         if (st.bloodSugar > before) {
@@ -912,8 +921,8 @@ public final class DiseaseManager {
             removeIfHidden(p, MobEffects.NAUSEA);
         }
         sync(p);
-        if (optionalHint != null) {
-            p.displayClientMessage(Component.literal(optionalHint).withStyle(ChatFormatting.YELLOW), true);
+        if (optionalHintKey != null) {
+            p.displayClientMessage(Component.translatable(optionalHintKey).withStyle(ChatFormatting.YELLOW), true);
         }
     }
 
@@ -925,17 +934,18 @@ public final class DiseaseManager {
         PlayerState st = state(p);
         if (!st.has(Disease.DIABETES)) {
             p.displayClientMessage(
-                    Component.literal("Глюкометр: 95 мг/дл (норма, диабета нет)").withStyle(ChatFormatting.GREEN),
+                    Component.translatable("msg.diseases.glucometer_healthy").withStyle(ChatFormatting.GREEN),
                     true);
             return;
         }
         String arrow = st.sugarTrend > 0 ? "↑" : (st.sugarTrend < 0 ? "↓" : "→");
-        String status = sugarStatusLabel(st.bloodSugar);
+        Component status = Component.translatable(sugarStatusKey(st.bloodSugar));
         ChatFormatting color = (st.bloodSugar >= SUGAR_NORM_LOW && st.bloodSugar <= SUGAR_NORM_HIGH)
                 ? ChatFormatting.GREEN
                 : (st.bloodSugar >= 55 && st.bloodSugar < 180 ? ChatFormatting.YELLOW : ChatFormatting.RED);
         p.displayClientMessage(
-                Component.literal("Сахар: " + st.bloodSugar + " мг/дл " + arrow + " — " + status).withStyle(color),
+                Component.translatable("msg.diseases.glucometer_reading",
+                        String.valueOf(st.bloodSugar), arrow, status).withStyle(color),
                 true);
     }
 
@@ -943,7 +953,7 @@ public final class DiseaseManager {
         PlayerState st = state(p);
         if (!st.has(Disease.DIABETES)) {
             p.displayClientMessage(
-                    Component.literal("У тебя нет диабета — укол инсулина не нужен.").withStyle(ChatFormatting.GRAY),
+                    Component.translatable("msg.diseases.insulin_not_needed").withStyle(ChatFormatting.GRAY),
                     true);
             return false;
         }
@@ -956,7 +966,9 @@ public final class DiseaseManager {
         ChatFormatting col = st.bloodSugar < 55 ? ChatFormatting.RED
                 : (st.bloodSugar <= SUGAR_NORM_HIGH ? ChatFormatting.GREEN : ChatFormatting.YELLOW);
         p.displayClientMessage(
-                Component.literal("Укол инсулина: сахар " + st.bloodSugar + " мг/дл (" + sugarStatusLabel(st.bloodSugar) + ")")
+                Component.translatable("msg.diseases.insulin_used",
+                        String.valueOf(st.bloodSugar),
+                        Component.translatable(sugarStatusKey(st.bloodSugar)))
                         .withStyle(col),
                 true);
 
@@ -981,11 +993,11 @@ public final class DiseaseManager {
         if (st.has(Disease.DIABETES)) {
             adjustSugar(p, st, 35, null);
             p.displayClientMessage(
-                    Component.literal("Глюкоза: сахар поднялся до " + st.bloodSugar + " мг/дл")
+                    Component.translatable("msg.diseases.glucose_used", String.valueOf(st.bloodSugar))
                             .withStyle(st.bloodSugar >= 180 ? ChatFormatting.RED : ChatFormatting.AQUA),
                     true);
         } else {
-            p.displayClientMessage(Component.literal("Быстрый прилив глюкозы!").withStyle(ChatFormatting.AQUA), true);
+            p.displayClientMessage(Component.translatable("msg.diseases.glucose_snack").withStyle(ChatFormatting.AQUA), true);
         }
     }
 
@@ -994,7 +1006,7 @@ public final class DiseaseManager {
         boolean injured = p.getHealth() < p.getMaxHealth();
         boolean hasBleed = st.has(Disease.HEMOPHILIA) || p.hasEffect(MobEffects.POISON);
         if (!injured && !hasBleed) {
-            p.displayClientMessage(Component.literal("Перевязка сейчас не нужна.").withStyle(ChatFormatting.GRAY), true);
+            p.displayClientMessage(Component.translatable("msg.diseases.bandage_not_needed").withStyle(ChatFormatting.GRAY), true);
             return false;
         }
         if (injured) {
@@ -1011,7 +1023,7 @@ public final class DiseaseManager {
         }
         sync(p);
         p.displayClientMessage(
-                Component.literal("Рана перевязана: защита от кровотечения на 3 мин.").withStyle(ChatFormatting.GREEN),
+                Component.translatable("msg.diseases.bandage_used").withStyle(ChatFormatting.GREEN),
                 true);
         return true;
     }
@@ -1027,7 +1039,7 @@ public final class DiseaseManager {
                 Diseases.MEDICINE_USE_SOUND, SoundSource.PLAYERS, 0.85f, 1.0f);
         sync(p);
         p.displayClientMessage(
-                Component.literal("Успокоительное подействовало: паника отступила на 2 мин.").withStyle(ChatFormatting.AQUA),
+                Component.translatable("msg.diseases.sedative_used").withStyle(ChatFormatting.AQUA),
                 true);
     }
 
@@ -1050,7 +1062,7 @@ public final class DiseaseManager {
         }
         sync(p);
         p.displayClientMessage(
-                Component.literal("Капли подействовали: защита от аллергии на 5 мин.").withStyle(ChatFormatting.AQUA),
+                Component.translatable("msg.diseases.nasal_used").withStyle(ChatFormatting.AQUA),
                 true);
         return true;
     }
@@ -1072,7 +1084,7 @@ public final class DiseaseManager {
         }
         sync(p);
         p.displayClientMessage(
-                Component.literal("Ингалятор сработал: дыхание свободно на 4 мин.").withStyle(ChatFormatting.GREEN),
+                Component.translatable("msg.diseases.inhaler_used").withStyle(ChatFormatting.GREEN),
                 true);
         return true;
     }
@@ -1090,7 +1102,7 @@ public final class DiseaseManager {
         syncAttributes(p, st);
         sync(p);
         p.displayClientMessage(
-                Component.literal("Шина наложена: защита ног на 4 мин.").withStyle(ChatFormatting.GREEN),
+                Component.translatable("msg.diseases.splint_used").withStyle(ChatFormatting.GREEN),
                 true);
         return true;
     }
@@ -1103,7 +1115,7 @@ public final class DiseaseManager {
                 Diseases.MEDICINE_USE_SOUND, SoundSource.PLAYERS, 0.85f, 0.92f);
         sync(p);
         p.displayClientMessage(
-                Component.literal("Травяной эликсир снял бессонницу, озноб и тремор на 3 мин.").withStyle(ChatFormatting.GREEN),
+                Component.translatable("msg.diseases.elixir_used").withStyle(ChatFormatting.GREEN),
                 true);
     }
 
@@ -1115,7 +1127,7 @@ public final class DiseaseManager {
                 Diseases.MEDICINE_USE_SOUND, SoundSource.PLAYERS, 0.8f, 1.3f);
         sync(p);
         p.displayClientMessage(
-                Component.literal("Память прояснилась: координаты, компасы и карты работают 3 мин.")
+                Component.translatable("msg.diseases.memory_used")
                         .withStyle(ChatFormatting.LIGHT_PURPLE),
                 true);
     }
@@ -1155,28 +1167,30 @@ public final class DiseaseManager {
 
         if (water) {
             p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 80, 0, false, false, false));
-            p.displayClientMessage(Component.literal(rainOnly ? "Дождь! Ты боишься воды..." : "Ты боишься воды!")
-                    .withStyle(ChatFormatting.RED), true);
+            p.displayClientMessage(
+                    Component.translatable(rainOnly ? "msg.diseases.fear_rain" : "msg.diseases.fear_water")
+                            .withStyle(ChatFormatting.RED),
+                    true);
         }
         if (tight) {
             p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 80, 0, false, false, false));
             p.displayClientMessage(
-                    Component.literal("Слишком тесно! Нечем дышать...").withStyle(ChatFormatting.RED), true);
+                    Component.translatable("msg.diseases.fear_tight").withStyle(ChatFormatting.RED), true);
         }
         if (height) {
             p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 80, 0, false, false, false));
             p.displayClientMessage(
-                    Component.literal("Так высоко! Кружится голова...").withStyle(ChatFormatting.RED), true);
+                    Component.translatable("msg.diseases.fear_height").withStyle(ChatFormatting.RED), true);
         }
         if (flowers) {
             p.addEffect(new MobEffectInstance(MobEffects.BLINDNESS, 60, 0, false, false, false));
             p.displayClientMessage(
-                    Component.literal("Апчхи! Аллергия на цветы...").withStyle(ChatFormatting.YELLOW), true);
+                    Component.translatable("msg.diseases.fear_flowers").withStyle(ChatFormatting.YELLOW), true);
         }
         if (sun) {
             p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 80, 0, false, false, false));
             p.displayClientMessage(
-                    Component.literal("Слишком ярко! Боишься солнца...").withStyle(ChatFormatting.RED), true);
+                    Component.translatable("msg.diseases.fear_sun").withStyle(ChatFormatting.RED), true);
         }
 
         boolean panicNow = st.exposureWater >= PANIC_AFTER || st.exposureTight >= PANIC_AFTER ||
@@ -1191,7 +1205,7 @@ public final class DiseaseManager {
 
         if (panicNow && anyActive) {
             p.displayClientMessage(
-                    Component.literal("Паническая атака! Уйди отсюда!").withStyle(ChatFormatting.DARK_RED), true);
+                    Component.translatable("msg.diseases.fear_panic").withStyle(ChatFormatting.DARK_RED), true);
             String cause;
             if (water && st.exposureWater >= PANIC_AFTER) {
                 cause = rainOnly ? "panic_rain" : "panic_water";
@@ -1242,7 +1256,7 @@ public final class DiseaseManager {
                 SoundEvents.BUNDLE_DROP_CONTENTS, SoundSource.PLAYERS, 0.9f, 0.9f);
         lvl.sendParticles(ParticleTypes.CLOUD, p.getX(), p.getY() + 1.0, p.getZ(), 6, 0.2, 0.15, 0.2, 0.02);
         p.displayClientMessage(
-                Component.literal("Предмет выскользнул из рук!").withStyle(ChatFormatting.RED), true);
+                Component.translatable("msg.diseases.weak_hands_drop").withStyle(ChatFormatting.RED), true);
     }
 
     /**
@@ -1287,9 +1301,9 @@ public final class DiseaseManager {
         st.diseases.remove(cured);
         afterDiseaseRemoved(p, st, cured);
 
-        p.sendSystemMessage(Component.literal("Зачарованное золотое яблоко вылечило: ")
+        p.sendSystemMessage(Component.translatable("msg.diseases.apple_cured")
                 .withStyle(ChatFormatting.GREEN)
-                .append(Component.literal(cured.title).withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD)));
+                .append(Component.translatable(cured.titleKey()).withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD)));
     }
 
     /** Раз в секунду сообщает всем клиентам, у кого сейчас нет левой руки (для отрисовки модели). */
@@ -1478,7 +1492,7 @@ public final class DiseaseManager {
                 t.lastJumps = jumpCount(p);
                 t.lastSneak = p.isShiftKeyDown();
                 st.task = t;
-                p.sendSystemMessage(Component.literal("[ОКР] " + taskText(t) + " Срочно! Иначе смерть.")
+                p.sendSystemMessage(Component.translatable("msg.diseases.ocd.prompt", taskComponent(t))
                         .withStyle(ChatFormatting.DARK_RED));
             }
             return;
@@ -1501,7 +1515,7 @@ public final class DiseaseManager {
         if (t.progress >= t.needed) {
             st.task = null;
             st.ocdCooldown = roll(OCD_MIN, OCD_MAX);
-            p.displayClientMessage(Component.literal("Отпустило.").withStyle(ChatFormatting.GREEN), true);
+            p.displayClientMessage(Component.translatable("msg.diseases.ocd.relieved").withStyle(ChatFormatting.GREEN), true);
         } else if (t.ticksLeft <= 0) {
             st.task = null;
             st.ocdCooldown = roll(OCD_MIN, OCD_MAX);
@@ -1509,14 +1523,20 @@ public final class DiseaseManager {
                 p.kill((ServerLevel) p.level());
             }
         } else if (t.ticksLeft % 10 == 0) {
-            p.displayClientMessage(Component.literal("ОКР: " + taskText(t) + " (" + t.progress + "/" + t.needed
-                    + ") - " + ((t.ticksLeft + 19) / 20) + " c").withStyle(ChatFormatting.RED), true);
+            p.displayClientMessage(Component.translatable("msg.diseases.ocd.progress",
+                    taskComponent(t),
+                    String.valueOf(t.progress),
+                    String.valueOf(t.needed),
+                    String.valueOf((t.ticksLeft + 19) / 20)).withStyle(ChatFormatting.RED), true);
         }
     }
 
-    private static String taskText(OcdTask t) {
-        String word = (t.needed % 10 >= 2 && t.needed % 10 <= 4) ? "раза" : "раз";
-        return (t.jump ? "Прыгни " : "Присядь ") + t.needed + " " + word + "!";
+    private static Component taskComponent(OcdTask t) {
+        int rem10 = t.needed % 10;
+        int rem100 = t.needed % 100;
+        boolean few = rem10 >= 2 && rem10 <= 4 && (rem100 < 12 || rem100 > 14);
+        String key = (t.jump ? "ocd.diseases.task.jump." : "ocd.diseases.task.sneak.") + (few ? "few" : "many");
+        return Component.translatable(key, String.valueOf(t.needed));
     }
 
     // ===== Команды =====
@@ -1533,60 +1553,15 @@ public final class DiseaseManager {
         return names;
     }
 
-    /** Ищет болезнь по id (blindness) или по русскому названию (Слепота). */
+    /** Ищет болезнь по id (blindness), английскому (Blindness) или русскому названию (Слепота). */
     private static Disease findDisease(String query) {
         String q = query.trim();
         for (Disease d : Disease.values()) {
-            if (d.id.equalsIgnoreCase(q) || d.title.equalsIgnoreCase(q)) {
+            if (d.id.equalsIgnoreCase(q) || d.title.equalsIgnoreCase(q) || d.titleRu.equalsIgnoreCase(q)) {
                 return d;
             }
         }
         return null;
-    }
-
-    /** Подробное описание механики каждой болезни (для /disease info). */
-    private static String details(Disease d) {
-        return switch (d) {
-            case BLINDNESS -> "постоянная слепота: экран почти чёрный, бегать нельзя.";
-            case MUTENESS -> "все твои сообщения в чат блокируются.";
-            case NO_LEFT_HAND -> "всё, что кладёшь во вторую руку, возвращается в инвентарь: щит и смена предметов недоступны.";
-            case ASTHMA -> "после 5 секунд непрерывного бега приступ: 4 секунды темноты и бежать нельзя. Бег быстрее тратит сытость.";
-            case DIABETES -> "сахар в крови (норма 70-140) тратится при беге и скачет от сладкого. При падении нужна глюкоза или сладкое, при высоком сахаре — укол инсулина (проверка глюкометром).";
-            case FEVER -> "раз в 20-50 секунд озноб на 6 секунд: камеру трясёт. Бить и ломать можно.";
-            case OCD -> "раз в 1-2 минуты задание: прыгнуть или присесть 3-6 раз за 20 секунд. Не успел - смерть.";
-            case NIGHT_BLINDNESS -> "в тёмных местах (низкий уровень света) накатывает тьма.";
-            case INSOMNIA -> "в кровати уснуть нельзя: тебя сразу будит.";
-            case ACROPHOBIA -> "рядом с обрывом от 9 блоков темнеет в глазах, через 8 секунд паническая атака с уроном.";
-            case TREMOR -> "прицел постоянно дрожит.";
-            case CEREBRAL_PALSY -> "дрожь камеры, шаткая походка и редкие судороги (рывок камеры и тела).";
-            case LIMP -> "скорость ходьбы ниже примерно на треть.";
-            case SCHIZOPHRENIA -> "раз в 20-70 секунд рядом звучат несуществующие звуки (зомби, крипер, скелет, эндермен, сердцебиение). Слышишь только ты.";
-            case EPILEPSY -> "раз в 1-4 минуты приступ: 4 секунды тебя трясёт и двигаться нельзя. Экран при этом не мигает.";
-            case NARCOLEPSY -> "раз в 1-4 минуты засыпаешь на 5 секунд: замираешь и клонишь голову.";
-            case VERTIGO -> "камера плавно покачивается.";
-            case DEAFNESS -> "общая громкость игры падает до 8%.";
-            case HEMOPHILIA -> "раз в 2 минуты кровотечение: теряешь 1 сердце.";
-            case ANEMIA -> "максимум здоровья меньше на 2 сердца, раз в 40 секунд тьма в глазах на 4 секунды.";
-            case ALLERGY -> "цветы рядом (в 2 блоках) или в руке: слезятся глаза, через 8 секунд паника с уроном.";
-            case AQUAPHOBIA -> "в воде и под дождём (на открытом небе) темнеет в глазах, через 8 секунд паническая атака с уроном.";
-            case CLAUSTROPHOBIA -> "в тесном месте темнеет в глазах, через 8 секунд паническая атака с уроном.";
-            case HICCUPS -> "раз в 15-45 секунд толчок камеры и звук.";
-            case STUTTER -> "твои сообщения в чате заикаются.";
-            case ALEXIA -> "весь текст в игре (меню, чат, таблички, книги, подсказки) превращается в случайные буквы, они меняются каждые 1-2 секунды. Цифры и знаки остаются.";
-            case DYSLEXIA -> "часть букв в тексте путается (примерно треть): читать трудно, но разобрать можно.";
-            case OSTEOPOROSIS -> "урон от падения вдвое больше обычного.";
-            case PARANOIA -> "раз в 1-3 минуты тебе мерещится: ложное сообщение, что кто-то зашёл в игру, и звук рядом. Видишь и слышишь только ты.";
-            case TUNNEL_VISION -> "края экрана затемнены: видишь только узкий центр.";
-            case DWARFISM -> "рост на четверть меньше (было 2 м - стало 1.5 м): модель и хитбокс уменьшаются целиком, текстура не растягивается. Друг видит тебя маленьким.";
-            case GIGANTISM -> "рост на 30% больше (хитбокс примерно 2.3 блока): в двери высотой 2 блока не пролезть, нужны проходы в 3 блока. Друг видит тебя большим.";
-            case HELIOPHOBIA -> "днём в ясную погоду под открытым небом темнеет в глазах, через 8 секунд паническая атака с уроном и сердцебиением. Под крышей, в дождь и ночью — безопасно.";
-            case WEAK_HANDS -> "при ударе моба, получении урона или долгом беге предмет из главной руки может выскользнуть перед тобой (откат 15-20 секунд).";
-            case BEE_DISRESPECT -> "пчёлы в радиусе 16 блоков при прямой видимости мгновенно злятся и летят жалить без удара (до 4 пчёл в секунду).";
-            case SHORT_ARMS -> "дистанция добычи блоков снижена на 2 блока, дистанция удара по сущностям — на 1.5 блока: нужно подходить вплотную.";
-            case MUSCLE_WEAKNESS -> "скорость копания снижена на 50%: блоки ломаются вдвое дольше. На возможность и силу ударов не влияет.";
-            case HEART_DISEASE -> "максимальное здоровье снижено до 7 сердец (14 HP).";
-            case AMNESIA -> "координаты и направление в F3 скрыты за ???, все компасы хаотично крутятся, на картах и полоске локатора пропадают ориентиры и метки.";
-        };
     }
 
     private static List<String> giveNames() {
@@ -1634,13 +1609,13 @@ public final class DiseaseManager {
                         ? ctx.getSource().getPlayerOrException()
                         : findOnlinePlayer(ctx.getSource().getServer(), tail);
                 if (target == null) {
-                    ctx.getSource().sendFailure(Component.literal("Игрок не найден: " + tail));
+                    ctx.getSource().sendFailure(Component.translatable("cmd.diseases.player_not_found", tail));
                     return null;
                 }
                 return new ParsedTarget(target, head);
             }
         }
-        ctx.getSource().sendFailure(Component.literal("Нет такой болезни. Список: /disease list"));
+        ctx.getSource().sendFailure(Component.translatable("cmd.diseases.unknown_disease"));
         return null;
     }
 
@@ -1694,23 +1669,23 @@ public final class DiseaseManager {
     private static int executeClear(CommandSourceStack source, ServerPlayer target) {
         clearDiseases(target);
         if (isSelf(source, target)) {
-            source.sendSuccess(() -> Component.literal("Все болезни сняты."), false);
+            source.sendSuccess(() -> Component.translatable("cmd.diseases.clear_self"), false);
         } else {
-            target.sendSystemMessage(Component.literal("Все твои болезни сняты.").withStyle(ChatFormatting.GREEN));
-            source.sendSuccess(() -> Component.literal("Все болезни сняты у " + target.getScoreboardName() + "."), false);
+            target.sendSystemMessage(Component.translatable("cmd.diseases.clear_target").withStyle(ChatFormatting.GREEN));
+            source.sendSuccess(() -> Component.translatable("cmd.diseases.clear_other", target.getScoreboardName()), false);
         }
         return 1;
     }
 
     private static int executeRandom(CommandSourceStack source, ServerPlayer target) {
         if (!giveRandom(target)) {
-            source.sendFailure(Component.literal(isSelf(source, target)
-                    ? "У тебя уже есть все доступные болезни."
-                    : "У игрока " + target.getScoreboardName() + " уже есть все доступные болезни."));
+            source.sendFailure(isSelf(source, target)
+                    ? Component.translatable("cmd.diseases.all_already_self")
+                    : Component.translatable("cmd.diseases.all_already_other", target.getScoreboardName()));
             return 0;
         }
         if (!isSelf(source, target)) {
-            source.sendSuccess(() -> Component.literal("Игроку " + target.getScoreboardName() + " выдана случайная болезнь."), false);
+            source.sendSuccess(() -> Component.translatable("cmd.diseases.random_other", target.getScoreboardName()), false);
         }
         return 1;
     }
@@ -1718,9 +1693,9 @@ public final class DiseaseManager {
     private static int executeSetSugar(CommandSourceStack source, ServerPlayer target, int value) {
         PlayerState st = state(target);
         if (!st.has(Disease.DIABETES)) {
-            source.sendFailure(Component.literal(isSelf(source, target)
-                    ? "У тебя нет диабета."
-                    : "У игрока " + target.getScoreboardName() + " нет диабета."));
+            source.sendFailure(isSelf(source, target)
+                    ? Component.translatable("cmd.diseases.no_diabetes_self")
+                    : Component.translatable("cmd.diseases.no_diabetes_other", target.getScoreboardName()));
             return 0;
         }
         st.bloodSugar = clampSugar(value);
@@ -1728,8 +1703,14 @@ public final class DiseaseManager {
         st.sugarTrendTicks = 0;
         removeDiseaseEffects(target);
         sync(target);
-        source.sendSuccess(() -> Component.literal("Сахар " + (isSelf(source, target) ? "" : "у " + target.getScoreboardName() + " ")
-                + "установлен на " + st.bloodSugar + " мг/дл (" + sugarStatusLabel(st.bloodSugar) + ")."), false);
+        Component status = Component.translatable(sugarStatusKey(st.bloodSugar));
+        if (isSelf(source, target)) {
+            source.sendSuccess(() -> Component.translatable("cmd.diseases.sugar_set_self",
+                    String.valueOf(st.bloodSugar), status), false);
+        } else {
+            source.sendSuccess(() -> Component.translatable("cmd.diseases.sugar_set_other",
+                    target.getScoreboardName(), String.valueOf(st.bloodSugar), status), false);
+        }
         return 1;
     }
 
@@ -1741,15 +1722,15 @@ public final class DiseaseManager {
                             ServerPlayer p = ctx.getSource().getPlayerOrException();
                             PlayerState st = state(p);
                             ctx.getSource().sendSuccess(() -> Component
-                                    .literal("Все болезни мода (" + Disease.values().length + "), [+] = у тебя есть:")
+                                    .translatable("cmd.diseases.list_header", String.valueOf(Disease.values().length))
                                     .withStyle(ChatFormatting.YELLOW), false);
                             for (Disease d : Disease.values()) {
                                 boolean has = st.has(d);
                                 Component line = Component.literal(has ? "[+] " : "[ ] ")
                                         .withStyle(has ? ChatFormatting.RED : ChatFormatting.DARK_GRAY)
-                                        .append(Component.literal(d.title).withStyle(ChatFormatting.WHITE))
-                                        .append(Component.literal(" - " + d.description)
-                                                .withStyle(ChatFormatting.GRAY));
+                                        .append(Component.translatable(d.titleKey()).withStyle(ChatFormatting.WHITE))
+                                        .append(Component.literal(" - ").withStyle(ChatFormatting.GRAY))
+                                        .append(Component.translatable(d.descriptionKey()).withStyle(ChatFormatting.GRAY));
                                 ctx.getSource().sendSuccess(() -> line, false);
                             }
                             return 1;
@@ -1762,17 +1743,19 @@ public final class DiseaseManager {
                                         .executes(ctx -> {
                                             Disease d = findDisease(StringArgumentType.getString(ctx, "name"));
                                             if (d == null) {
-                                                ctx.getSource().sendFailure(Component.literal(
-                                                        "Нет такой болезни. Список: /disease list"));
+                                                ctx.getSource().sendFailure(
+                                                        Component.translatable("cmd.diseases.unknown_disease"));
                                                 return 0;
                                             }
                                             ctx.getSource().sendSuccess(() -> Component
-                                                    .literal(d.title + " (" + d.id + ")")
+                                                    .translatable("cmd.diseases.info_title",
+                                                            Component.translatable(d.titleKey()), d.id)
                                                     .withStyle(ChatFormatting.YELLOW), false);
                                             ctx.getSource().sendSuccess(() -> Component
-                                                    .literal(d.description).withStyle(ChatFormatting.GRAY), false);
+                                                    .translatable(d.descriptionKey()).withStyle(ChatFormatting.GRAY), false);
                                             ctx.getSource().sendSuccess(() -> Component
-                                                    .literal("Как работает: " + details(d))
+                                                    .translatable("cmd.diseases.info_details",
+                                                            Component.translatable(d.detailKey()))
                                                     .withStyle(ChatFormatting.WHITE), false);
                                             return 1;
                                         })))
@@ -1791,34 +1774,34 @@ public final class DiseaseManager {
                                             boolean self = isSelf(ctx.getSource(), target);
                                             if (isAllQuery(query)) {
                                                 int given = grantAll(target);
-                                                ctx.getSource().sendSuccess(() -> Component.literal(self
-                                                        ? "Выдано болезней: " + given
-                                                        : "Игроку " + target.getScoreboardName() + " выдано болезней: " + given), false);
+                                                ctx.getSource().sendSuccess(() -> self
+                                                        ? Component.translatable("cmd.diseases.give_all_self", String.valueOf(given))
+                                                        : Component.translatable("cmd.diseases.give_all_other", target.getScoreboardName(), String.valueOf(given)), false);
                                                 return 1;
                                             }
                                             Disease d = findDisease(query);
                                             if (d == null) {
-                                                ctx.getSource().sendFailure(Component.literal(
-                                                        "Нет такой болезни. Список: /disease list"));
+                                                ctx.getSource().sendFailure(
+                                                        Component.translatable("cmd.diseases.unknown_disease"));
                                                 return 0;
                                             }
                                             PlayerState st = state(target);
                                             if (!isCompatible(st, d)) {
-                                                String reason = incompatibleReason(st, d);
-                                                ctx.getSource().sendFailure(Component.literal(self
-                                                        ? "Нельзя совместить: " + reason
-                                                        : "У " + target.getScoreboardName() + " несовместимая болезнь: " + reason));
+                                                Component reason = Component.translatable(incompatibleReasonKey(st, d));
+                                                ctx.getSource().sendFailure(self
+                                                        ? Component.translatable("cmd.diseases.incompat_self", reason)
+                                                        : Component.translatable("cmd.diseases.incompat_other", target.getScoreboardName(), reason));
                                                 return 0;
                                             }
                                             if (!grant(target, d)) {
-                                                ctx.getSource().sendFailure(Component.literal(self
-                                                        ? "Эта болезнь у тебя уже есть."
-                                                        : "Эта болезнь уже есть у " + target.getScoreboardName() + "."));
+                                                ctx.getSource().sendFailure(self
+                                                        ? Component.translatable("cmd.diseases.already_self")
+                                                        : Component.translatable("cmd.diseases.already_other", target.getScoreboardName()));
                                                 return 0;
                                             }
                                             if (!self) {
-                                                ctx.getSource().sendSuccess(() -> Component.literal(
-                                                        "Игроку " + target.getScoreboardName() + " выдана болезнь: " + d.title), false);
+                                                ctx.getSource().sendSuccess(() -> Component.translatable(
+                                                        "cmd.diseases.give_other", target.getScoreboardName(), Component.translatable(d.titleKey())), false);
                                             }
                                             return 1;
                                         })))
@@ -1836,26 +1819,26 @@ public final class DiseaseManager {
                                             boolean self = isSelf(ctx.getSource(), target);
                                             Disease d = findDisease(parsed.query());
                                             if (d == null) {
-                                                ctx.getSource().sendFailure(Component.literal(
-                                                        "Нет такой болезни. Список: /disease list"));
+                                                ctx.getSource().sendFailure(
+                                                        Component.translatable("cmd.diseases.unknown_disease"));
                                                 return 0;
                                             }
                                             PlayerState st = state(target);
                                             if (!st.diseases.remove(d)) {
-                                                ctx.getSource().sendFailure(Component.literal(self
-                                                        ? "У тебя нет этой болезни."
-                                                        : "У " + target.getScoreboardName() + " нет этой болезни."));
+                                                ctx.getSource().sendFailure(self
+                                                        ? Component.translatable("cmd.diseases.not_having_self")
+                                                        : Component.translatable("cmd.diseases.not_having_other", target.getScoreboardName()));
                                                 return 0;
                                             }
                                             afterDiseaseRemoved(target, st, d);
                                             if (self) {
                                                 ctx.getSource().sendSuccess(
-                                                        () -> Component.literal("Болезнь снята: " + d.title), false);
+                                                        () -> Component.translatable("cmd.diseases.take_self", Component.translatable(d.titleKey())), false);
                                             } else {
-                                                target.sendSystemMessage(Component.literal("Болезнь снята: " + d.title)
+                                                target.sendSystemMessage(Component.translatable("cmd.diseases.take_target", Component.translatable(d.titleKey()))
                                                         .withStyle(ChatFormatting.GREEN));
-                                                ctx.getSource().sendSuccess(() -> Component.literal(
-                                                        "У " + target.getScoreboardName() + " снята болезнь: " + d.title), false);
+                                                ctx.getSource().sendSuccess(() -> Component.translatable(
+                                                        "cmd.diseases.take_other", target.getScoreboardName(), Component.translatable(d.titleKey())), false);
                                             }
                                             return 1;
                                         })))

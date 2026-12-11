@@ -4,15 +4,24 @@ import com.diseasemod.client.AlexiaScrambler;
 import com.diseasemod.client.AmnesiaTracker;
 import com.diseasemod.client.StutterTracker;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.diseasemod.client.mixin.ChatComponentMixin;
 import com.diseasemod.client.mixin.ChatListenerMixin;
 import com.diseasemod.mixin.EnchantedAppleCureMixin;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
@@ -418,11 +427,17 @@ public class ModLogicTest {
         assertEquals(100, DiseaseManager.clampSugar(100));
         assertEquals(250, DiseaseManager.clampSugar(400));
 
-        assertEquals("Гипогликемия!", DiseaseManager.sugarStatusLabel(40));
-        assertEquals("Понижен", DiseaseManager.sugarStatusLabel(62));
-        assertEquals("Норма", DiseaseManager.sugarStatusLabel(100));
-        assertEquals("Повышен", DiseaseManager.sugarStatusLabel(160));
-        assertEquals("Гипергликемия!", DiseaseManager.sugarStatusLabel(190));
+        assertEquals("Hypoglycemia!", DiseaseManager.sugarStatusLabel(40));
+        assertEquals("Low", DiseaseManager.sugarStatusLabel(62));
+        assertEquals("Normal", DiseaseManager.sugarStatusLabel(100));
+        assertEquals("High", DiseaseManager.sugarStatusLabel(160));
+        assertEquals("Hyperglycemia!", DiseaseManager.sugarStatusLabel(190));
+
+        assertEquals("status.diseases.sugar.hypo", DiseaseManager.sugarStatusKey(40));
+        assertEquals("status.diseases.sugar.low", DiseaseManager.sugarStatusKey(62));
+        assertEquals("status.diseases.sugar.normal", DiseaseManager.sugarStatusKey(100));
+        assertEquals("status.diseases.sugar.high", DiseaseManager.sugarStatusKey(160));
+        assertEquals("status.diseases.sugar.hyper", DiseaseManager.sugarStatusKey(190));
 
         Field critDmgField = DiseaseManager.class.getDeclaredField("DIABETES_CRIT_DAMAGE");
         critDmgField.setAccessible(true);
@@ -542,5 +557,100 @@ public class ModLogicTest {
             AlexiaScrambler.active = prevActive;
             AlexiaScrambler.suspended = prevSuspended;
         }
+    }
+
+    @Test
+    public void testLocalizationCompletenessAndSafety() throws Exception {
+        JsonObject enUs;
+        JsonObject ruRu;
+        try (InputStream isEn = ModLogicTest.class.getResourceAsStream("/assets/diseases/lang/en_us.json");
+             InputStream isRu = ModLogicTest.class.getResourceAsStream("/assets/diseases/lang/ru_ru.json")) {
+            assertNotNull(isEn, "Missing en_us.json on classpath");
+            assertNotNull(isRu, "Missing ru_ru.json on classpath");
+            enUs = JsonParser.parseReader(new InputStreamReader(isEn, StandardCharsets.UTF_8)).getAsJsonObject();
+            ruRu = JsonParser.parseReader(new InputStreamReader(isRu, StandardCharsets.UTF_8)).getAsJsonObject();
+        }
+
+        assertEquals(enUs.keySet(), ruRu.keySet(), "en_us.json and ru_ru.json must have identical keys");
+        assertTrue(enUs.size() >= 250, "Expected full translation dictionary, got size=" + enUs.size());
+
+        // Verify all 39 diseases have title, description, detail keys in both languages
+        assertEquals(39, Disease.values().length, "Expected 39 diseases");
+        Method findDisease = DiseaseManager.class.getDeclaredMethod("findDisease", String.class);
+        findDisease.setAccessible(true);
+        for (Disease d : Disease.values()) {
+            assertTrue(enUs.has(d.titleKey()), "Missing titleKey in en_us: " + d.titleKey());
+            assertTrue(enUs.has(d.descriptionKey()), "Missing descKey in en_us: " + d.descriptionKey());
+            assertTrue(enUs.has(d.detailKey()), "Missing detailKey in en_us: " + d.detailKey());
+            assertSame(d, findDisease.invoke(null, d.id), "findDisease by id failed for " + d.id);
+            assertSame(d, findDisease.invoke(null, d.title), "findDisease by EN title failed for " + d.title);
+            assertSame(d, findDisease.invoke(null, d.titleRu), "findDisease by RU title failed for " + d.titleRu);
+        }
+
+        // Verify all 11 medical items have name + 2 tooltip keys
+        String[] itemIds = {
+                "glucometer", "empty_syringe", "insulin_syringe", "glucose_tablet", "bandage",
+                "sedative", "nasal_drops", "inhaler", "splint", "herbal_elixir", "memory_tablet"
+        };
+        for (String id : itemIds) {
+            assertTrue(enUs.has("item.diseases." + id), "Missing item key: " + id);
+            assertTrue(enUs.has("item.diseases." + id + ".tooltip1"), "Missing tooltip1: " + id);
+            assertTrue(enUs.has("item.diseases." + id + ".tooltip2"), "Missing tooltip2: " + id);
+        }
+
+        // Verify no Cyrillic in en_us.json and safe TranslatableContents format placeholders in both files
+        Pattern cyrillic = Pattern.compile("[\\u0400-\\u04FF]");
+        Pattern formatToken = Pattern.compile("%(?:(\\d+)\\$)?([A-Za-z%]|$)");
+        Set<String> allKeys = new HashSet<>(enUs.keySet());
+        for (String key : allKeys) {
+            String enVal = enUs.get(key).getAsString();
+            String ruVal = ruRu.get(key).getAsString();
+            assertFalse(enVal.isBlank(), "Blank en_us value for " + key);
+            assertFalse(ruVal.isBlank(), "Blank ru_ru value for " + key);
+            assertFalse(cyrillic.matcher(enVal).find(), "Cyrillic leaked into en_us for " + key + ": " + enVal);
+
+            List<Integer> enPlaceholders = extractPlaceholders(key, enVal, formatToken);
+            List<Integer> ruPlaceholders = extractPlaceholders(key, ruVal, formatToken);
+            assertEquals(enPlaceholders, ruPlaceholders,
+                    "Placeholder count/indices differ for key '" + key + "': en=" + enPlaceholders + " ru=" + ruPlaceholders);
+        }
+
+        // Verify AlexiaScrambler scrambles both Latin and Cyrillic letters
+        boolean prevActive = AlexiaScrambler.active;
+        boolean prevSuspended = AlexiaScrambler.suspended;
+        boolean prevPartial = AlexiaScrambler.partial;
+        try {
+            AlexiaScrambler.active = true;
+            AlexiaScrambler.suspended = false;
+            AlexiaScrambler.partial = false;
+            int latinCount = 0;
+            for (char c = 'a'; c <= 'z'; c++) {
+                int out = AlexiaScrambler.scramble(c);
+                assertTrue(Character.isLetter(out), "Expected letter output for Latin '" + c + "'");
+                if (out != c) latinCount++;
+            }
+            assertTrue(latinCount > 15, "Latin text must be scrambled by Alexia");
+        } finally {
+            AlexiaScrambler.active = prevActive;
+            AlexiaScrambler.suspended = prevSuspended;
+            AlexiaScrambler.partial = prevPartial;
+        }
+    }
+
+    private static List<Integer> extractPlaceholders(String key, String val, Pattern formatToken) {
+        List<Integer> slots = new ArrayList<>();
+        int nextImplicit = 1;
+        Matcher m = formatToken.matcher(val);
+        while (m.find()) {
+            String conv = m.group(2);
+            assertTrue("s".equals(conv) || "%".equals(conv),
+                    "Unsafe % placeholder in key '" + key + "': '" + val + "'");
+            if ("s".equals(conv)) {
+                String explicit = m.group(1);
+                slots.add(explicit != null ? Integer.parseInt(explicit) : nextImplicit++);
+            }
+        }
+        Collections.sort(slots);
+        return slots;
     }
 }

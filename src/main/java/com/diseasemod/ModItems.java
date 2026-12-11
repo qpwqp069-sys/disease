@@ -37,26 +37,22 @@ public final class ModItems {
                 DiseaseManager.useGlucometer(sp);
                 sp.getCooldowns().addCooldown(stack, 15);
                 return true;
-            }, "ПКМ: измерить уровень сахара в крови",
-               "В инвентаре показывает точный сахар в HUD"),
+            }, "item.diseases.glucometer.tooltip1", "item.diseases.glucometer.tooltip2"),
             new Item.Properties().stacksTo(1));
 
     public static final Item EMPTY_SYRINGE = registerItem("empty_syringe",
             props -> new TooltipItem(props,
-                    "Заготовка для шприца с инсулином",
-                    "Возвращается обратно после укола"),
+                    "item.diseases.empty_syringe.tooltip1", "item.diseases.empty_syringe.tooltip2"),
             new Item.Properties().stacksTo(16));
 
     public static final Item INSULIN_SYRINGE = registerItem("insulin_syringe",
             props -> new MedicalUseItem(props, DiseaseManager::useInsulinSyringe,
-                    "ПКМ: снижает сахар на 55 мг/дл",
-                    "Возвращает пустой шприц"),
+                    "item.diseases.insulin_syringe.tooltip1", "item.diseases.insulin_syringe.tooltip2"),
             new Item.Properties().stacksTo(16));
 
     public static final Item GLUCOSE_TABLET = registerItem("glucose_tablet",
             props -> new ConsumeEffectItem(props, DiseaseManager::useGlucoseTablet,
-                    "Быстрый перекус: +35 мг/дл сахара",
-                    "Спасает при резкой гипогликемии"),
+                    "item.diseases.glucose_tablet.tooltip1", "item.diseases.glucose_tablet.tooltip2"),
             new Item.Properties().stacksTo(16).food(
                     new FoodProperties(1, 0.2f, true),
                     Consumable.builder()
@@ -67,14 +63,12 @@ public final class ModItems {
 
     public static final Item BANDAGE = registerItem("bandage",
             props -> new MedicalUseItem(props, DiseaseManager::useBandage,
-                    "ПКМ: останавливает кровотечение на 3 мин.",
-                    "Восстанавливает 1 сердце и снимает яд гемофилии"),
+                    "item.diseases.bandage.tooltip1", "item.diseases.bandage.tooltip2"),
             new Item.Properties().stacksTo(16));
 
     public static final Item SEDATIVE = registerItem("sedative",
             props -> new ConsumeEffectItem(props, DiseaseManager::useSedative,
-                    "Снимает панику и даёт защиту от фобий на 2 мин.",
-                    "Возвращает пустую стеклянную бутылочку"),
+                    "item.diseases.sedative.tooltip1", "item.diseases.sedative.tooltip2"),
             new Item.Properties().stacksTo(16)
                     .usingConvertsTo(Items.GLASS_BOTTLE)
                     .component(DataComponents.CONSUMABLE, Consumable.builder()
@@ -86,26 +80,22 @@ public final class ModItems {
 
     public static final Item NASAL_DROPS = registerItem("nasal_drops",
             props -> new MedicalUseItem(props, DiseaseManager::useNasalDrops,
-                    "ПКМ: снимает аллергию на цветы на 5 мин.",
-                    "Убирает чихание и слезотечение от пыльцы"),
+                    "item.diseases.nasal_drops.tooltip1", "item.diseases.nasal_drops.tooltip2"),
             new Item.Properties().stacksTo(16));
 
     public static final Item INHALER = registerItem("inhaler",
             props -> new MedicalUseItem(props, DiseaseManager::useInhaler,
-                    "ПКМ: свободное дыхание при астме на 4 мин.",
-                    "Многоразовый баллончик (16 применений)"),
+                    "item.diseases.inhaler.tooltip1", "item.diseases.inhaler.tooltip2"),
             new Item.Properties().durability(16));
 
     public static final Item SPLINT = registerItem("splint",
             props -> new MedicalUseItem(props, DiseaseManager::useSplint,
-                    "ПКМ: фиксирует ноги на 4 мин.",
-                    "Убирает хромоту и 2× урон падений остеопороза"),
+                    "item.diseases.splint.tooltip1", "item.diseases.splint.tooltip2"),
             new Item.Properties().stacksTo(16));
 
     public static final Item HERBAL_ELIXIR = registerItem("herbal_elixir",
             props -> new ConsumeEffectItem(props, DiseaseManager::useHerbalElixir,
-                    "Убирает бессонницу, озноб и тремор на 3 мин.",
-                    "Возвращает пустую стеклянную бутылочку"),
+                    "item.diseases.herbal_elixir.tooltip1", "item.diseases.herbal_elixir.tooltip2"),
             new Item.Properties().stacksTo(16)
                     .usingConvertsTo(Items.GLASS_BOTTLE)
                     .component(DataComponents.CONSUMABLE, Consumable.builder()
@@ -117,8 +107,7 @@ public final class ModItems {
 
     public static final Item MEMORY_TABLET = registerItem("memory_tablet",
             props -> new ConsumeEffectItem(props, DiseaseManager::useMemoryTablet,
-                    "На 3 мин. возвращает память (F3, компас, карта)",
-                    "Помогает сориентироваться при Амнезии"),
+                    "item.diseases.memory_tablet.tooltip1", "item.diseases.memory_tablet.tooltip2"),
             new Item.Properties().stacksTo(16).food(
                     new FoodProperties(1, 0.2f, true),
                     Consumable.builder()
@@ -184,23 +173,24 @@ public final class ModItems {
     }
 
     private static class TooltipItem extends Item {
-        private final String line1;
-        private final String line2;
+        private final String line1Key;
+        private final String line2Key;
 
-        TooltipItem(Properties props, String line1, String line2) {
+        TooltipItem(Properties props, String line1Key, String line2Key) {
             super(props);
-            this.line1 = line1;
-            this.line2 = line2;
+            this.line1Key = line1Key;
+            this.line2Key = line2Key;
         }
 
         @Override
+        @SuppressWarnings("deprecation")
         public void appendHoverText(ItemStack stack, Item.TooltipContext context, TooltipDisplay display,
                                     Consumer<Component> tooltip, TooltipFlag flag) {
-            if (line1 != null) {
-                tooltip.accept(Component.literal(line1).withStyle(ChatFormatting.GRAY));
+            if (line1Key != null) {
+                tooltip.accept(Component.translatable(line1Key).withStyle(ChatFormatting.GRAY));
             }
-            if (line2 != null) {
-                tooltip.accept(Component.literal(line2).withStyle(ChatFormatting.DARK_GRAY));
+            if (line2Key != null) {
+                tooltip.accept(Component.translatable(line2Key).withStyle(ChatFormatting.DARK_GRAY));
             }
         }
     }
@@ -208,8 +198,8 @@ public final class ModItems {
     private static final class MedicalUseItem extends TooltipItem {
         private final ServerUseHandler handler;
 
-        MedicalUseItem(Properties props, ServerUseHandler handler, String line1, String line2) {
-            super(props, line1, line2);
+        MedicalUseItem(Properties props, ServerUseHandler handler, String line1Key, String line2Key) {
+            super(props, line1Key, line2Key);
             this.handler = handler;
         }
 
@@ -229,8 +219,8 @@ public final class ModItems {
     private static final class ConsumeEffectItem extends TooltipItem {
         private final Consumer<ServerPlayer> onFinish;
 
-        ConsumeEffectItem(Properties props, Consumer<ServerPlayer> onFinish, String line1, String line2) {
-            super(props, line1, line2);
+        ConsumeEffectItem(Properties props, Consumer<ServerPlayer> onFinish, String line1Key, String line2Key) {
+            super(props, line1Key, line2Key);
             this.onFinish = onFinish;
         }
 
