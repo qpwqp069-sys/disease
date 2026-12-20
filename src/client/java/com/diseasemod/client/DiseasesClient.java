@@ -80,14 +80,23 @@ public class DiseasesClient implements ClientModInitializer {
         return diseases.contains(Disease.DEAFNESS) && isEffectsEnabled(mc.player);
     }
 
-    // Звуки для шизофрении (слышит только сам игрок)
-    private static final SoundEvent[] PHANTOM_SOUNDS = {
-            SoundEvents.ZOMBIE_AMBIENT,
-            SoundEvents.CREEPER_PRIMED,
-            SoundEvents.SKELETON_AMBIENT,
-            SoundEvents.ENDERMAN_STARE,
-            SoundEvents.WARDEN_HEARTBEAT
-    };
+    // Звуки для шизофрении (слышит только сам игрок; ленивая инициализация, чтобы класс грузился в JUnit)
+    private static volatile SoundEvent[] phantomSoundsCache = null;
+
+    private static SoundEvent[] phantomSounds() {
+        SoundEvent[] arr = phantomSoundsCache;
+        if (arr == null) {
+            arr = new SoundEvent[]{
+                    SoundEvents.ZOMBIE_AMBIENT,
+                    SoundEvents.CREEPER_PRIMED,
+                    SoundEvents.SKELETON_AMBIENT,
+                    SoundEvents.ENDERMAN_STARE,
+                    SoundEvents.WARDEN_HEARTBEAT
+            };
+            phantomSoundsCache = arr;
+        }
+        return arr;
+    }
 
     @Override
     public void onInitializeClient() {
@@ -110,6 +119,7 @@ public class DiseasesClient implements ClientModInitializer {
                 }
             }
             diseases = out;
+            resetInactiveEffectTimers(out);
             AlexiaScrambler.partial = !out.contains(Disease.ALEXIA);
             AlexiaScrambler.active = out.contains(Disease.ALEXIA) || out.contains(Disease.DYSLEXIA);
             ticksToNext = payload.ticksToNext();
@@ -173,7 +183,6 @@ public class DiseasesClient implements ClientModInitializer {
             paranoiaCooldown = 1500;
             feverCooldown = 900;
             tickAge = 0;
-            lastDeaf = false;
             client.execute(() -> updateDeafness(client));
         });
 
@@ -183,6 +192,33 @@ public class DiseasesClient implements ClientModInitializer {
                 VanillaHudElements.CHAT,
                 Identifier.fromNamespaceAndPath(Diseases.MOD_ID, "disease_hud"),
                 DiseasesClient::render);
+    }
+
+    static void resetInactiveEffectTimers(List<Disease> active) {
+        if (!active.contains(Disease.EPILEPSY)) {
+            seizureTicks = 0;
+            epilepsyCooldown = 2400;
+        }
+        if (!active.contains(Disease.NARCOLEPSY)) {
+            sleepTicks = 0;
+            narcoCooldown = 2400;
+        }
+        if (!active.contains(Disease.FEVER)) {
+            feverTicks = 0;
+            feverCooldown = 900;
+        }
+        if (!active.contains(Disease.CEREBRAL_PALSY)) {
+            spasmCooldown = 100;
+        }
+        if (!active.contains(Disease.SCHIZOPHRENIA)) {
+            schizoCooldown = 400;
+        }
+        if (!active.contains(Disease.HICCUPS)) {
+            hiccupCooldown = 400;
+        }
+        if (!active.contains(Disease.PARANOIA)) {
+            paranoiaCooldown = 1500;
+        }
     }
 
     // ===== Клиентские эффекты болезней =====
@@ -206,8 +242,13 @@ public class DiseasesClient implements ClientModInitializer {
             return;
         }
         List<Disease> list = diseases;
-        if (list.isEmpty() || mc.isPaused()
-                || (mc.screen != null && !(mc.screen instanceof ChatScreen))) {
+        if (list.isEmpty()) {
+            seizureTicks = 0;
+            sleepTicks = 0;
+            feverTicks = 0;
+            return;
+        }
+        if (mc.isPaused() || (mc.screen != null && !(mc.screen instanceof ChatScreen))) {
             return;
         }
 
@@ -249,7 +290,8 @@ public class DiseasesClient implements ClientModInitializer {
                 double dist = 4 + RNG.nextDouble() * 6;
                 double x = player.getX() + Math.cos(angle) * dist;
                 double z = player.getZ() + Math.sin(angle) * dist;
-                SoundEvent sound = PHANTOM_SOUNDS[RNG.nextInt(PHANTOM_SOUNDS.length)];
+                SoundEvent[] sounds = phantomSounds();
+                SoundEvent sound = sounds[RNG.nextInt(sounds.length)];
                 level.playLocalSound(x, player.getY(), z, sound, SoundSource.AMBIENT,
                         1.0f, 0.8f + RNG.nextFloat() * 0.4f, false);
             }
@@ -276,6 +318,8 @@ public class DiseasesClient implements ClientModInitializer {
                 player.displayClientMessage(
                         Component.translatable("msg.diseases.epilepsy_seizure").withStyle(ChatFormatting.RED), true);
             }
+        } else {
+            seizureTicks = 0;
         }
 
         // Нарколепсия: внезапно засыпаешь, замираешь и клонишь голову
@@ -291,6 +335,8 @@ public class DiseasesClient implements ClientModInitializer {
                 player.displayClientMessage(
                         Component.translatable("msg.diseases.narcolepsy_sleep").withStyle(ChatFormatting.GRAY), true);
             }
+        } else {
+            sleepTicks = 0;
         }
 
         // Икота: периодический толчок камеры и звук
@@ -313,7 +359,8 @@ public class DiseasesClient implements ClientModInitializer {
             ClientLevel lvl = mc.level;
             if (lvl != null) {
                 double ang = RNG.nextDouble() * Math.PI * 2;
-                SoundEvent snd = PHANTOM_SOUNDS[RNG.nextInt(PHANTOM_SOUNDS.length)];
+                SoundEvent[] sounds = phantomSounds();
+                SoundEvent snd = sounds[RNG.nextInt(sounds.length)];
                 lvl.playLocalSound(player.getX() + Math.cos(ang) * 3, player.getY(), player.getZ() + Math.sin(ang) * 3,
                         snd, SoundSource.AMBIENT, 0.5f, 0.8f + RNG.nextFloat() * 0.4f, false);
             }

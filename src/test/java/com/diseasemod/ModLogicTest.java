@@ -14,14 +14,20 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
+import com.diseasemod.client.DiseasesClient;
+import org.junit.jupiter.api.io.TempDir;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
@@ -635,6 +641,219 @@ public class ModLogicTest {
             AlexiaScrambler.suspended = prevSuspended;
             AlexiaScrambler.partial = prevPartial;
         }
+    }
+
+    @Test
+    public void testPanicCauseResolutionAndSelectiveExposureReset() throws Exception {
+        // Cross-phobia switch: lingering water exposure (10) while stepping into sun (1) must NOT deal panic or blame flowers
+        assertNull(DiseaseManager.resolvePanicCause(
+                false, false, 10,
+                false, 0,
+                false, 0,
+                true, 1,
+                false, 0));
+
+        assertEquals("panic_water", DiseaseManager.resolvePanicCause(
+                true, false, 8, false, 0, false, 0, false, 0, false, 0));
+        assertEquals("panic_rain", DiseaseManager.resolvePanicCause(
+                true, true, 8, false, 0, false, 0, false, 0, false, 0));
+        assertEquals("panic_tight", DiseaseManager.resolvePanicCause(
+                false, false, 12, true, 8, false, 0, false, 0, false, 0));
+        assertEquals("panic_height", DiseaseManager.resolvePanicCause(
+                false, false, 0, false, 0, true, 8, false, 0, false, 0));
+        assertEquals("panic_sun", DiseaseManager.resolvePanicCause(
+                false, false, 12, false, 0, false, 0, true, 8, false, 0));
+        assertEquals("panic_flowers", DiseaseManager.resolvePanicCause(
+                false, false, 0, false, 0, false, 0, false, 0, true, 8));
+        assertNull(DiseaseManager.resolvePanicCause(
+                true, false, 7, true, 7, true, 7, true, 7, true, 7));
+
+        Class<?> playerStateClass = null;
+        for (Class<?> c : DiseaseManager.class.getDeclaredClasses()) {
+            if (c.getSimpleName().equals("PlayerState")) {
+                playerStateClass = c;
+                break;
+            }
+        }
+        assertNotNull(playerStateClass);
+        var ctor = playerStateClass.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        Object st = ctor.newInstance();
+        Field fWater = playerStateClass.getDeclaredField("exposureWater");
+        Field fTight = playerStateClass.getDeclaredField("exposureTight");
+        Field fHeight = playerStateClass.getDeclaredField("exposureHeight");
+        Field fFlowers = playerStateClass.getDeclaredField("exposureFlowers");
+        Field fSun = playerStateClass.getDeclaredField("exposureSun");
+        for (Field f : new Field[]{fWater, fTight, fHeight, fFlowers, fSun}) {
+            f.setAccessible(true);
+            f.setInt(st, 10);
+        }
+
+        Method resetExposure = DiseaseManager.class.getDeclaredMethod("resetExposureForDisease", playerStateClass, Disease.class);
+        resetExposure.setAccessible(true);
+        resetExposure.invoke(null, st, Disease.LIMP);
+        assertEquals(10, fWater.getInt(st));
+        assertEquals(10, fTight.getInt(st));
+        assertEquals(10, fHeight.getInt(st));
+        assertEquals(10, fFlowers.getInt(st));
+        assertEquals(10, fSun.getInt(st));
+
+        resetExposure.invoke(null, st, Disease.AQUAPHOBIA);
+        assertEquals(0, fWater.getInt(st));
+        assertEquals(10, fTight.getInt(st));
+        assertEquals(10, fHeight.getInt(st));
+        assertEquals(10, fFlowers.getInt(st));
+        assertEquals(10, fSun.getInt(st));
+    }
+
+    @Test
+    public void testSaveLoadCorruptionProtection(@TempDir Path dir) throws Exception {
+        Field statesField = DiseaseManager.class.getDeclaredField("STATES");
+        statesField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<UUID, Object> states = (Map<UUID, Object>) statesField.get(null);
+
+        try {
+            // 1. Missing file starts fresh and permits save
+            Path missing = dir.resolve("missing.json");
+            assertEquals(DiseaseManager.LoadStatus.MISSING, DiseaseManager.loadFromFile(missing));
+            assertTrue(DiseaseManager.saveToFile(missing));
+            assertTrue(Files.exists(missing));
+
+            // 2. Valid round-trip preserves player, sugar and timers
+            UUID playerId = UUID.randomUUID();
+            Path valid = dir.resolve("diseases.json");
+            String validJson = """
+                    {
+                      "sinceReset": 1234,
+                      "nextIn": 5678,
+                      "players": { "%s": ["diabetes", "amnesia"] },
+                      "diabetesSugar": { "%s": 142 },
+                      "medicineTimers": { "%s": { "memory": 900 } }
+                    }
+                    """.formatted(playerId, playerId, playerId);
+            Files.writeString(valid, validJson, StandardCharsets.UTF_8);
+            assertEquals(DiseaseManager.LoadStatus.OK, DiseaseManager.loadFromFile(valid));
+            assertTrue(states.containsKey(playerId));
+            assertTrue(DiseaseManager.saveToFile(valid));
+            assertTrue(Files.readString(valid, StandardCharsets.UTF_8).contains("\"memory\":900"));
+
+            // 3. Corrupt JSON creates backup, blocks overwrite, leaves original intact
+            Path corruptDir = dir.resolve("corrupt");
+            Files.createDirectories(corruptDir);
+            Path corruptFile = corruptDir.resolve("diseases.json");
+            String broken = "{ not valid json";
+            Files.writeString(corruptFile, broken, StandardCharsets.UTF_8);
+            assertEquals(DiseaseManager.LoadStatus.FAILED, DiseaseManager.loadFromFile(corruptFile));
+            assertFalse(DiseaseManager.saveToFile(corruptFile), "save must be blocked after FAILED load");
+            assertEquals(broken, Files.readString(corruptFile, StandardCharsets.UTF_8), "original corrupt file must stay untouched");
+            try (Stream<Path> files = Files.list(corruptDir)) {
+                assertTrue(files.anyMatch(p -> p.getFileName().toString().startsWith("diseases.json.corrupt-")),
+                        "expected corrupt backup file");
+            }
+
+            // 4. Non-object root also fails safely
+            Path arrayFile = dir.resolve("array-root").resolve("diseases.json");
+            Files.createDirectories(arrayFile.getParent());
+            Files.writeString(arrayFile, "[]", StandardCharsets.UTF_8);
+            assertEquals(DiseaseManager.LoadStatus.FAILED, DiseaseManager.loadFromFile(arrayFile));
+            assertFalse(DiseaseManager.saveToFile(arrayFile));
+
+            // 5. Partial corruption skips bad player, backs up original, keeps valid player and permits save
+            Path partialDir = dir.resolve("partial");
+            Files.createDirectories(partialDir);
+            Path partialFile = partialDir.resolve("diseases.json");
+            UUID validId = UUID.randomUUID();
+            String partialJson = """
+                    {
+                      "sinceReset": 100,
+                      "nextIn": 2000,
+                      "players": {
+                        "not-a-uuid": ["asthma"],
+                        "%s": ["limp"]
+                      }
+                    }
+                    """.formatted(validId);
+            Files.writeString(partialFile, partialJson, StandardCharsets.UTF_8);
+            assertEquals(DiseaseManager.LoadStatus.PARTIAL_CORRUPT, DiseaseManager.loadFromFile(partialFile));
+            assertEquals(1, states.size());
+            assertTrue(states.containsKey(validId));
+            assertTrue(DiseaseManager.saveToFile(partialFile));
+            try (Stream<Path> files = Files.list(partialDir)) {
+                assertTrue(files.anyMatch(p -> p.getFileName().toString().startsWith("diseases.json.corrupt-")),
+                        "expected backup for partial corruption");
+            }
+        } finally {
+            DiseaseManager.loadFromFile(dir.resolve("reset-clean.json"));
+        }
+    }
+
+    @Test
+    public void testDiabetesHealSugarConsumption() throws Exception {
+        Class<?> playerStateClass = null;
+        for (Class<?> c : DiseaseManager.class.getDeclaredClasses()) {
+            if (c.getSimpleName().equals("PlayerState")) {
+                playerStateClass = c;
+                break;
+            }
+        }
+        assertNotNull(playerStateClass);
+        var ctor = playerStateClass.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        Object st = ctor.newInstance();
+        Method consumeHeal = DiseaseManager.class.getDeclaredMethod("consumeHealSugar", playerStateClass, float.class);
+        consumeHeal.setAccessible(true);
+
+        // First sample initializes lastHealth even if wounded
+        assertEquals(0, (int) consumeHeal.invoke(null, st, 14.0f));
+        // Staying wounded with no regeneration drains 0 extra sugar
+        assertEquals(0, (int) consumeHeal.invoke(null, st, 14.0f));
+        // Taking damage drains 0 sugar
+        assertEquals(0, (int) consumeHeal.invoke(null, st, 10.0f));
+        // Partial healing accumulates until a full 1.0 HP is restored
+        assertEquals(0, (int) consumeHeal.invoke(null, st, 10.5f));
+        assertEquals(1, (int) consumeHeal.invoke(null, st, 11.0f));
+        // Normal 1.0 HP heal drains 1 sugar
+        assertEquals(1, (int) consumeHeal.invoke(null, st, 12.0f));
+        // Big heal caps at 4 per second and carries the rest in buffer
+        assertEquals(4, (int) consumeHeal.invoke(null, st, 22.0f));
+        assertEquals(4, (int) consumeHeal.invoke(null, st, 22.0f));
+        assertEquals(2, (int) consumeHeal.invoke(null, st, 22.0f));
+        assertEquals(0, (int) consumeHeal.invoke(null, st, 22.0f));
+    }
+
+    @Test
+    public void testClientInactiveEffectTimersReset() throws Exception {
+        Field seizure = DiseasesClient.class.getDeclaredField("seizureTicks");
+        Field sleep = DiseasesClient.class.getDeclaredField("sleepTicks");
+        Field fever = DiseasesClient.class.getDeclaredField("feverTicks");
+        Field epCd = DiseasesClient.class.getDeclaredField("epilepsyCooldown");
+        Field naCd = DiseasesClient.class.getDeclaredField("narcoCooldown");
+        Field feCd = DiseasesClient.class.getDeclaredField("feverCooldown");
+        for (Field f : new Field[]{seizure, sleep, fever, epCd, naCd, feCd}) {
+            f.setAccessible(true);
+        }
+
+        seizure.setInt(null, 50);
+        sleep.setInt(null, 70);
+        fever.setInt(null, 90);
+        epCd.setInt(null, 10);
+        naCd.setInt(null, 10);
+        feCd.setInt(null, 10);
+
+        Method reset = DiseasesClient.class.getDeclaredMethod("resetInactiveEffectTimers", List.class);
+        reset.setAccessible(true);
+        reset.invoke(null, List.of(Disease.EPILEPSY));
+        assertEquals(50, seizure.getInt(null));
+        assertEquals(10, epCd.getInt(null));
+        assertEquals(0, sleep.getInt(null));
+        assertEquals(2400, naCd.getInt(null));
+        assertEquals(0, fever.getInt(null));
+        assertEquals(900, feCd.getInt(null));
+
+        reset.invoke(null, List.of());
+        assertEquals(0, seizure.getInt(null));
+        assertEquals(2400, epCd.getInt(null));
     }
 
     private static List<Integer> extractPlaceholders(String key, String val, Pattern formatToken) {

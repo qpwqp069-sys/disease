@@ -8,9 +8,11 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -113,6 +115,9 @@ public final class DiseaseManager {
     private static int sinceReset = 0;
     private static int tickCounter = 0;
     private static int globalTimer = 0; // общий таймер до следующей болезни: у всех игроков одинаковый
+    private static boolean saveBlocked = false;
+    private static Set<Integer> lastBroadcastArmless = null;
+    private static Set<UUID> lastBroadcastStutter = null;
     private static final Identifier DWARF_ID = Identifier.fromNamespaceAndPath(Diseases.MOD_ID, "dwarfism");
     private static final Identifier ANEMIA_ID = Identifier.fromNamespaceAndPath(Diseases.MOD_ID, "anemia");
     private static final Identifier GIANT_ID = Identifier.fromNamespaceAndPath(Diseases.MOD_ID, "gigantism");
@@ -137,6 +142,8 @@ public final class DiseaseManager {
         int bloodSugar = NORMAL_SUGAR;
         int sugarTrend = 0;
         int sugarTrendTicks = 0;
+        float lastHealth = -1f;
+        float healSugarBuffer = 0f;
         int bandageTicks = 0;
         int sedativeTicks = 0;
         int allergyGuardTicks = 0;
@@ -343,10 +350,8 @@ public final class DiseaseManager {
         sinceReset++;
         if (sinceReset >= RESET_TICKS) {
             resetAll(server);
-        }
-
-        // Общий таймер: новая болезнь выдаётся ВСЕМ игрокам одновременно
-        if (--globalTimer <= 0) {
+        } else if (--globalTimer <= 0) {
+            // Общий таймер: новая болезнь выдаётся ВСЕМ игрокам одновременно
             globalTimer = roll(MIN_INTERVAL, MAX_INTERVAL);
             for (ServerPlayer p : players) {
                 giveRandom(p);
@@ -368,8 +373,8 @@ public final class DiseaseManager {
         }
 
         if (tickCounter % 20 == 0) {
-            broadcastArmless(server);
-            broadcastStutter(server);
+            broadcastArmlessIfChanged(server);
+            broadcastStutterIfChanged(server);
         }
 
         if (tickCounter % 6000 == 0) {
@@ -451,6 +456,8 @@ public final class DiseaseManager {
             st.bloodSugar = NORMAL_SUGAR;
             st.sugarTrend = 0;
             st.sugarTrendTicks = 0;
+            st.lastHealth = -1f;
+            st.healSugarBuffer = 0f;
         }
         syncAttributes(p, st);
         p.sendSystemMessage(Component.translatable("msg.diseases.granted_prefix").withStyle(ChatFormatting.RED)
@@ -482,6 +489,8 @@ public final class DiseaseManager {
         st.dropCooldown = 0;
         st.sugarTrend = 0;
         st.sugarTrendTicks = 0;
+        st.lastHealth = -1f;
+        st.healSugarBuffer = 0f;
         st.bandageTicks = 0;
         st.sedativeTicks = 0;
         st.allergyGuardTicks = 0;
@@ -495,6 +504,20 @@ public final class DiseaseManager {
     private static void resetPhobiaExposure(PlayerState st) {
         st.exposureWater = st.exposureTight = st.exposureHeight = st.exposureFlowers = st.exposureSun = 0;
         st.panicking = false;
+    }
+
+    static void resetExposureForDisease(PlayerState st, Disease removed) {
+        if (removed == null) {
+            return;
+        }
+        switch (removed) {
+            case AQUAPHOBIA -> st.exposureWater = 0;
+            case CLAUSTROPHOBIA -> st.exposureTight = 0;
+            case ACROPHOBIA -> st.exposureHeight = 0;
+            case ALLERGY -> st.exposureFlowers = 0;
+            case HELIOPHOBIA -> st.exposureSun = 0;
+            default -> {}
+        }
     }
 
     private static void afterDiseaseRemoved(ServerPlayer p, PlayerState st, Disease removed) {
@@ -512,8 +535,11 @@ public final class DiseaseManager {
             st.bloodSugar = NORMAL_SUGAR;
             st.sugarTrend = 0;
             st.sugarTrendTicks = 0;
+            st.lastHealth = -1f;
+            st.healSugarBuffer = 0f;
         }
-        resetPhobiaExposure(st);
+        resetExposureForDisease(st, removed);
+        st.panicking = isPanicActive(p, st);
         removeDiseaseEffects(p);
         syncAttributes(p, st);
         sync(p);
@@ -551,7 +577,8 @@ public final class DiseaseManager {
         }
         if (!st.has(Disease.NIGHT_BLINDNESS) && !st.has(Disease.ANEMIA)
                 && !st.has(Disease.AQUAPHOBIA) && !st.has(Disease.CLAUSTROPHOBIA)
-                && !st.has(Disease.ACROPHOBIA) && !st.has(Disease.HELIOPHOBIA)) {
+                && !st.has(Disease.ACROPHOBIA) && !st.has(Disease.HELIOPHOBIA)
+                && !(st.has(Disease.DIABETES) && st.bloodSugar < 40)) {
             removeIfHidden(p, MobEffects.DARKNESS);
         }
         if (!st.has(Disease.HEMOPHILIA)) {
@@ -578,6 +605,7 @@ public final class DiseaseManager {
 
     private static void resetAll(MinecraftServer server) {
         sinceReset = 0;
+        globalTimer = roll(MIN_INTERVAL, MAX_INTERVAL);
         for (PlayerState st : STATES.values()) {
             st.diseases.clear();
             st.bloodSugar = NORMAL_SUGAR;
@@ -649,13 +677,17 @@ public final class DiseaseManager {
             st.sprintTicks = 0;
             st.weakSprintTicks = 0;
             st.dropCooldown = 0;
+            st.lastHealth = -1f;
+            st.healSugarBuffer = 0f;
             resetPhobiaExposure(st);
             if (wasPanicking) {
                 sync(p);
             }
             if (p.tickCount % 10 == 0) {
                 syncAttributes(p, st);
-                clearModHiddenEffects(p);
+                if (!st.diseases.isEmpty()) {
+                    clearModHiddenEffects(p);
+                }
             }
             return;
         }
@@ -733,7 +765,7 @@ public final class DiseaseManager {
         }
 
         // Неуважение к пчёлам: раз в секунду пчёлы на виду агрятся на игрока
-        if (st.has(Disease.BEE_DISRESPECT) && p.tickCount % 20 == 0 && !p.isCreative() && !p.isSpectator()) {
+        if (st.has(Disease.BEE_DISRESPECT) && p.tickCount % 20 == 0) {
             tickBeeDisrespect(p);
         }
 
@@ -742,7 +774,8 @@ public final class DiseaseManager {
             if (!off.isEmpty()) {
                 ItemStack copy = off.copy();
                 p.setItemInHand(InteractionHand.OFF_HAND, ItemStack.EMPTY);
-                if (!p.getInventory().add(copy)) {
+                p.getInventory().add(copy);
+                if (!copy.isEmpty()) {
                     p.drop(copy, false);
                 }
                 p.displayClientMessage(
@@ -789,9 +822,25 @@ public final class DiseaseManager {
 
     }
 
+    static int consumeHealSugar(PlayerState st, float currentHealth) {
+        if (st.lastHealth < 0f) {
+            st.lastHealth = currentHealth;
+            return 0;
+        }
+        if (currentHealth > st.lastHealth) {
+            st.healSugarBuffer += (currentHealth - st.lastHealth);
+        }
+        st.lastHealth = currentHealth;
+        int drain = Math.min(4, (int) st.healSugarBuffer);
+        if (drain > 0) {
+            st.healSugarBuffer -= drain;
+        }
+        return drain;
+    }
+
     /**
      * Реалистичный диабет: сахар в крови (норма 70–140 мг/дл) постепенно тратится при движении
-     * и повышается от еды/глюкозы. Слишком низкий или слишком высокий сахар вызывает симптомы и урон.
+     * и реальном восстановлении здоровья, и повышается от еды/глюкозы. Слишком низкий или слишком высокий сахар вызывает симптомы и урон.
      */
     private static void tickDiabetes(ServerPlayer p, PlayerState st) {
         if (p.tickCount % 20 != 0) {
@@ -805,10 +854,14 @@ public final class DiseaseManager {
         }
 
         int before = st.bloodSugar;
+        int healDrain = p.tickCount > 0 ? consumeHealSugar(st, p.getHealth()) : 0;
+        if (healDrain > 0) {
+            st.bloodSugar = clampSugar(st.bloodSugar - healDrain);
+        }
         if (p.tickCount > 0 && p.tickCount % 100 == 0) {
             st.bloodSugar = clampSugar(st.bloodSugar - 1);
         }
-        if (p.tickCount > 0 && (p.isSprinting() || p.getHealth() < p.getMaxHealth()) && p.tickCount % 80 == 0) {
+        if (p.tickCount > 0 && p.isSprinting() && p.tickCount % 80 == 0) {
             st.bloodSugar = clampSugar(st.bloodSugar - 1);
         }
         if (st.bloodSugar < before && st.sugarTrend == 0) {
@@ -877,7 +930,8 @@ public final class DiseaseManager {
             }
             return;
         }
-        if (stack.is(ModItems.GLUCOSE_TABLET) || stack.is(ModItems.SEDATIVE) || stack.is(ModItems.MEMORY_TABLET)) {
+        if (stack.is(ModItems.GLUCOSE_TABLET) || stack.is(ModItems.SEDATIVE)
+                || stack.is(ModItems.HERBAL_ELIXIR) || stack.is(ModItems.MEMORY_TABLET)) {
             return;
         }
         if (p.isCreative() || p.isSpectator()) {
@@ -1004,7 +1058,7 @@ public final class DiseaseManager {
     public static boolean useBandage(ServerPlayer p, InteractionHand hand, ItemStack stack) {
         PlayerState st = state(p);
         boolean injured = p.getHealth() < p.getMaxHealth();
-        boolean hasBleed = st.has(Disease.HEMOPHILIA) || p.hasEffect(MobEffects.POISON);
+        boolean hasBleed = st.has(Disease.HEMOPHILIA);
         if (!injured && !hasBleed) {
             p.displayClientMessage(Component.translatable("msg.diseases.bandage_not_needed").withStyle(ChatFormatting.GRAY), true);
             return false;
@@ -1012,7 +1066,9 @@ public final class DiseaseManager {
         if (injured) {
             p.heal(2.0f);
         }
-        p.removeEffect(MobEffects.POISON);
+        if (hasBleed) {
+            removeIfHidden(p, MobEffects.POISON);
+        }
         st.bandageTicks = Math.max(st.bandageTicks, BANDAGE_DURATION);
         ServerLevel lvl = (ServerLevel) p.level();
         lvl.playSound(null, p.getX(), p.getY() + 1.0, p.getZ(),
@@ -1032,7 +1088,10 @@ public final class DiseaseManager {
         PlayerState st = state(p);
         resetPhobiaExposure(st);
         st.sedativeTicks = Math.max(st.sedativeTicks, SEDATIVE_DURATION);
-        removeIfHidden(p, MobEffects.DARKNESS);
+        if (!st.has(Disease.NIGHT_BLINDNESS) && !st.has(Disease.ANEMIA)
+                && !(st.has(Disease.DIABETES) && st.bloodSugar < 40)) {
+            removeIfHidden(p, MobEffects.DARKNESS);
+        }
         removeDiseaseEffects(p);
         ServerLevel lvl = (ServerLevel) p.level();
         lvl.playSound(null, p.getX(), p.getY() + 1.0, p.getZ(),
@@ -1050,8 +1109,7 @@ public final class DiseaseManager {
         if (!st.has(Disease.BLINDNESS) && (!st.has(Disease.ASTHMA) || st.inhalerTicks > 0)) {
             removeIfHidden(p, MobEffects.BLINDNESS);
         }
-        st.panicking = st.exposureWater >= PANIC_AFTER || st.exposureTight >= PANIC_AFTER
-                || st.exposureHeight >= PANIC_AFTER || st.exposureSun >= PANIC_AFTER;
+        st.panicking = isPanicActive(p, st);
         ServerLevel lvl = (ServerLevel) p.level();
         lvl.playSound(null, p.getX(), p.getY() + 1.0, p.getZ(),
                 Diseases.NASAL_SPRAY_SOUND, SoundSource.PLAYERS, 0.85f, 0.95f + ThreadLocalRandom.current().nextFloat() * 0.1f);
@@ -1132,6 +1190,48 @@ public final class DiseaseManager {
                 true);
     }
 
+    static String resolvePanicCause(
+            boolean water, boolean rainOnly, int exposureWater,
+            boolean tight, int exposureTight,
+            boolean height, int exposureHeight,
+            boolean sun, int exposureSun,
+            boolean flowers, int exposureFlowers) {
+        if (water && exposureWater >= PANIC_AFTER) {
+            return rainOnly ? "panic_rain" : "panic_water";
+        }
+        if (tight && exposureTight >= PANIC_AFTER) {
+            return "panic_tight";
+        }
+        if (height && exposureHeight >= PANIC_AFTER) {
+            return "panic_height";
+        }
+        if (sun && exposureSun >= PANIC_AFTER) {
+            return "panic_sun";
+        }
+        if (flowers && exposureFlowers >= PANIC_AFTER) {
+            return "panic_flowers";
+        }
+        return null;
+    }
+
+    private static boolean isPanicActive(ServerPlayer p, PlayerState st) {
+        if (p.isCreative() || p.isSpectator() || st.sedativeTicks > 0) {
+            return false;
+        }
+        boolean water = st.has(Disease.AQUAPHOBIA) && st.exposureWater >= PANIC_AFTER && p.isInWaterOrRain();
+        boolean rainOnly = water && !p.isInWater();
+        boolean tight = st.has(Disease.CLAUSTROPHOBIA) && st.exposureTight >= PANIC_AFTER && !p.isInWater() && cramped(p);
+        boolean height = st.has(Disease.ACROPHOBIA) && st.exposureHeight >= PANIC_AFTER && !p.getAbilities().flying && nearDrop(p);
+        boolean sun = st.has(Disease.HELIOPHOBIA) && st.exposureSun >= PANIC_AFTER && inDirectSunlight(p);
+        boolean flowers = st.has(Disease.ALLERGY) && st.allergyGuardTicks == 0
+                && st.exposureFlowers >= PANIC_AFTER && (nearFlowers(p) || holdsFlower(p));
+        return resolvePanicCause(water, rainOnly, st.exposureWater,
+                tight, st.exposureTight,
+                height, st.exposureHeight,
+                sun, st.exposureSun,
+                flowers, st.exposureFlowers) != null;
+    }
+
     /**
      * Фобии и аллергия. Пока игрок в "опасном месте", копится паника: сначала темнеет в глазах,
      * а если остаться дольше PANIC_AFTER секунд - начинается паническая атака с уроном и сердцебиением.
@@ -1193,31 +1293,22 @@ public final class DiseaseManager {
                     Component.translatable("msg.diseases.fear_sun").withStyle(ChatFormatting.RED), true);
         }
 
-        boolean panicNow = st.exposureWater >= PANIC_AFTER || st.exposureTight >= PANIC_AFTER ||
-                st.exposureHeight >= PANIC_AFTER || st.exposureFlowers >= PANIC_AFTER || st.exposureSun >= PANIC_AFTER;
+        String cause = resolvePanicCause(
+                water, rainOnly, st.exposureWater,
+                tight, st.exposureTight,
+                height, st.exposureHeight,
+                sun, st.exposureSun,
+                flowers, st.exposureFlowers);
+        boolean panicNow = cause != null;
 
         if (panicNow != st.panicking) {
             st.panicking = panicNow;
             sync(p);
         }
 
-        boolean anyActive = water || tight || height || flowers || sun;
-
-        if (panicNow && anyActive) {
+        if (cause != null) {
             p.displayClientMessage(
                     Component.translatable("msg.diseases.fear_panic").withStyle(ChatFormatting.DARK_RED), true);
-            String cause;
-            if (water && st.exposureWater >= PANIC_AFTER) {
-                cause = rainOnly ? "panic_rain" : "panic_water";
-            } else if (tight && st.exposureTight >= PANIC_AFTER) {
-                cause = "panic_tight";
-            } else if (height && st.exposureHeight >= PANIC_AFTER) {
-                cause = "panic_height";
-            } else if (sun && st.exposureSun >= PANIC_AFTER) {
-                cause = "panic_sun";
-            } else {
-                cause = "panic_flowers";
-            }
             p.hurtServer((ServerLevel) p.level(), diseaseSource(p, cause), PANIC_DAMAGE);
         }
     }
@@ -1306,14 +1397,33 @@ public final class DiseaseManager {
                 .append(Component.translatable(cured.titleKey()).withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD)));
     }
 
-    /** Раз в секунду сообщает всем клиентам, у кого сейчас нет левой руки (для отрисовки модели). */
+    /** Сообщает всем клиентам, у кого сейчас нет левой руки (для отрисовки модели). */
     public static void broadcastArmless(MinecraftServer server) {
+        List<Integer> ids = collectArmlessIds(server);
+        sendArmless(server, ids);
+    }
+
+    private static void broadcastArmlessIfChanged(MinecraftServer server) {
+        List<Integer> ids = collectArmlessIds(server);
+        Set<Integer> current = new HashSet<>(ids);
+        if (lastBroadcastArmless != null && lastBroadcastArmless.equals(current)) {
+            return;
+        }
+        sendArmless(server, ids);
+    }
+
+    private static List<Integer> collectArmlessIds(MinecraftServer server) {
         List<Integer> ids = new ArrayList<>();
         for (ServerPlayer q : server.getPlayerList().getPlayers()) {
             if (!q.isCreative() && !q.isSpectator() && state(q).has(Disease.NO_LEFT_HAND)) {
                 ids.add(q.getId());
             }
         }
+        return ids;
+    }
+
+    private static void sendArmless(MinecraftServer server, List<Integer> ids) {
+        lastBroadcastArmless = new HashSet<>(ids);
         ArmlessSyncPayload payload = new ArmlessSyncPayload(ids);
         for (ServerPlayer q : server.getPlayerList().getPlayers()) {
             if (ServerPlayNetworking.canSend(q, ArmlessSyncPayload.ID)) {
@@ -1324,12 +1434,31 @@ public final class DiseaseManager {
 
     /** Сообщает всем клиентам список игроков, которые сейчас заикаются (в Креативе и Спектаторе отключено). */
     public static void broadcastStutter(MinecraftServer server) {
+        List<UUID> ids = collectStutterIds(server);
+        sendStutter(server, ids);
+    }
+
+    private static void broadcastStutterIfChanged(MinecraftServer server) {
+        List<UUID> ids = collectStutterIds(server);
+        Set<UUID> current = new HashSet<>(ids);
+        if (lastBroadcastStutter != null && lastBroadcastStutter.equals(current)) {
+            return;
+        }
+        sendStutter(server, ids);
+    }
+
+    private static List<UUID> collectStutterIds(MinecraftServer server) {
         List<UUID> ids = new ArrayList<>();
         for (ServerPlayer q : server.getPlayerList().getPlayers()) {
             if (!q.isCreative() && !q.isSpectator() && state(q).has(Disease.STUTTER)) {
                 ids.add(q.getUUID());
             }
         }
+        return ids;
+    }
+
+    private static void sendStutter(MinecraftServer server, List<UUID> ids) {
+        lastBroadcastStutter = new HashSet<>(ids);
         StutterSyncPayload payload = new StutterSyncPayload(ids);
         for (ServerPlayer q : server.getPlayerList().getPlayers()) {
             if (ServerPlayNetworking.canSend(q, StutterSyncPayload.ID)) {
@@ -1656,6 +1785,8 @@ public final class DiseaseManager {
                     st.bloodSugar = NORMAL_SUGAR;
                     st.sugarTrend = 0;
                     st.sugarTrendTicks = 0;
+                    st.lastHealth = -1f;
+                    st.healSugarBuffer = 0f;
                 }
             }
         }
@@ -1899,30 +2030,66 @@ public final class DiseaseManager {
         if (obj.has("memory")) st.memoryTicks = Math.max(0, obj.get("memory").getAsInt());
     }
 
-    private static void load(MinecraftServer server) {
-        STATES.clear();
-        sinceReset = 0;
-        tickCounter = 0;
-        globalTimer = roll(MIN_INTERVAL, MAX_INTERVAL);
-        Path file = file(server);
-        if (!Files.exists(file)) {
-            return;
+    enum LoadStatus {
+        MISSING, OK, PARTIAL_CORRUPT, FAILED
+    }
+
+    private static Path backupCorruptFile(Path file) {
+        long stamp = System.currentTimeMillis();
+        Path backup = file.resolveSibling(file.getFileName().toString() + ".corrupt-" + stamp);
+        int idx = 1;
+        while (Files.exists(backup)) {
+            backup = file.resolveSibling(file.getFileName().toString() + ".corrupt-" + stamp + "-" + idx++);
         }
+        try {
+            Files.copy(file, backup);
+            Diseases.LOGGER.warn("Резервная копия повреждённого файла сохранена: {}", backup.getFileName());
+            return backup;
+        } catch (Exception ex) {
+            Diseases.LOGGER.error("Не удалось создать резервную копию {}", file.getFileName(), ex);
+            return null;
+        }
+    }
+
+    static LoadStatus loadFromFile(Path file) {
+        lastBroadcastArmless = null;
+        lastBroadcastStutter = null;
+        if (!Files.exists(file)) {
+            STATES.clear();
+            sinceReset = 0;
+            tickCounter = 0;
+            globalTimer = roll(MIN_INTERVAL, MAX_INTERVAL);
+            saveBlocked = false;
+            return LoadStatus.MISSING;
+        }
+        Map<UUID, PlayerState> loadedStates = new HashMap<>();
+        int loadedSinceReset = 0;
+        int loadedGlobalTimer = roll(MIN_INTERVAL, MAX_INTERVAL);
+        boolean partialCorruption = false;
         try (Reader r = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-            JsonObject root = JsonParser.parseReader(r).getAsJsonObject();
+            JsonElement parsed = JsonParser.parseReader(r);
+            if (!parsed.isJsonObject()) {
+                throw new IllegalStateException("Root element is not a JSON object");
+            }
+            JsonObject root = parsed.getAsJsonObject();
             if (root.has("sinceReset")) {
-                sinceReset = root.get("sinceReset").getAsInt();
+                loadedSinceReset = Math.max(0, root.get("sinceReset").getAsInt());
             }
             if (root.has("nextIn")) {
-                globalTimer = Math.max(20, root.get("nextIn").getAsInt());
+                loadedGlobalTimer = Math.max(20, root.get("nextIn").getAsInt());
+            }
+            if (root.has("players") && !root.get("players").isJsonObject()) {
+                throw new IllegalStateException("'players' is not a JSON object");
+            }
+            if (root.has("diabetesSugar") && !root.get("diabetesSugar").isJsonObject()) {
+                throw new IllegalStateException("'diabetesSugar' is not a JSON object");
+            }
+            if (root.has("medicineTimers") && !root.get("medicineTimers").isJsonObject()) {
+                throw new IllegalStateException("'medicineTimers' is not a JSON object");
             }
             JsonObject players = root.has("players") ? root.getAsJsonObject("players") : new JsonObject();
-            JsonObject sugars = root.has("diabetesSugar") && root.get("diabetesSugar").isJsonObject()
-                    ? root.getAsJsonObject("diabetesSugar")
-                    : new JsonObject();
-            JsonObject timers = root.has("medicineTimers") && root.get("medicineTimers").isJsonObject()
-                    ? root.getAsJsonObject("medicineTimers")
-                    : new JsonObject();
+            JsonObject sugars = root.has("diabetesSugar") ? root.getAsJsonObject("diabetesSugar") : new JsonObject();
+            JsonObject timers = root.has("medicineTimers") ? root.getAsJsonObject("medicineTimers") : new JsonObject();
             for (Map.Entry<String, JsonElement> e : players.entrySet()) {
                 try {
                     PlayerState st = new PlayerState();
@@ -1938,17 +2105,43 @@ public final class DiseaseManager {
                     if (timers.has(e.getKey()) && timers.get(e.getKey()).isJsonObject()) {
                         decodeMedicineTimers(st, timers.getAsJsonObject(e.getKey()));
                     }
-                    STATES.put(UUID.fromString(e.getKey()), st);
+                    loadedStates.put(UUID.fromString(e.getKey()), st);
                 } catch (Exception ex) {
+                    partialCorruption = true;
                     Diseases.LOGGER.warn("Битая запись в diseases.json, пропущена: {}", e.getKey());
                 }
             }
         } catch (Exception ex) {
-            Diseases.LOGGER.error("Не удалось загрузить diseases.json", ex);
+            backupCorruptFile(file);
+            STATES.clear();
+            sinceReset = 0;
+            tickCounter = 0;
+            globalTimer = roll(MIN_INTERVAL, MAX_INTERVAL);
+            saveBlocked = true;
+            Diseases.LOGGER.error("Не удалось загрузить diseases.json — автосохранение отключено, чтобы не перезаписать файл", ex);
+            return LoadStatus.FAILED;
         }
+        if (partialCorruption) {
+            backupCorruptFile(file);
+        }
+        STATES.clear();
+        STATES.putAll(loadedStates);
+        sinceReset = loadedSinceReset;
+        tickCounter = 0;
+        globalTimer = loadedGlobalTimer;
+        saveBlocked = false;
+        return partialCorruption ? LoadStatus.PARTIAL_CORRUPT : LoadStatus.OK;
     }
 
-    private static void save(MinecraftServer server) {
+    private static void load(MinecraftServer server) {
+        loadFromFile(file(server));
+    }
+
+    static boolean saveToFile(Path file) {
+        if (saveBlocked) {
+            Diseases.LOGGER.warn("Сохранение diseases.json пропущено: предыдущая загрузка завершилась ошибкой");
+            return false;
+        }
         STATES.values().removeIf(st -> st.diseases.isEmpty() && !hasActiveMedicineTimers(st));
         try {
             JsonObject root = new JsonObject();
@@ -1979,7 +2172,6 @@ public final class DiseaseManager {
             if (!timers.isEmpty()) {
                 root.add("medicineTimers", timers);
             }
-            Path file = file(server);
             Path tmp = file.resolveSibling("diseases.json.tmp");
             Files.writeString(tmp, new Gson().toJson(root), StandardCharsets.UTF_8);
             try {
@@ -1987,8 +2179,14 @@ public final class DiseaseManager {
             } catch (AtomicMoveNotSupportedException ex) {
                 Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
             }
+            return true;
         } catch (Exception ex) {
             Diseases.LOGGER.error("Не удалось сохранить diseases.json", ex);
+            return false;
         }
+    }
+
+    private static void save(MinecraftServer server) {
+        saveToFile(file(server));
     }
 }
