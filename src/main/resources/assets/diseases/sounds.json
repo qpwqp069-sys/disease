@@ -56,5 +56,12 @@
       "diseases:splint_apply1",
       "diseases:splint_apply2"
     ]
+  },
+  "bone_crack": {
+    "subtitle": "subtitles.diseases.bone_crack",
+    "sounds": [
+      "diseases:bone_crack1",
+      "diseases:bone_crack2"
+    ]
   }
 }

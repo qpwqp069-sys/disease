@@ -65,6 +65,11 @@ public enum Disease {
         return "disease.diseases." + id + ".detail";
     }
 
+    public boolean isPhobia() {
+        return this == ACROPHOBIA || this == AQUAPHOBIA
+                || this == CLAUSTROPHOBIA || this == HELIOPHOBIA;
+    }
+
     public static Disease byId(String id) {
         for (Disease d : values()) {
             if (d.id.equals(id)) {

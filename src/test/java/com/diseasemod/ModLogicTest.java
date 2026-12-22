@@ -451,7 +451,7 @@ public class ModLogicTest {
 
         DiseaseSyncPayload payload = new DiseaseSyncPayload(
                 List.of("diabetes", "amnesia"), 1200, 90000, false,
-                135, 1, 3000, 1800, 5000, 4000, 3600, 2400, 1200);
+                135, 1, 3000, 1800, 5000, 4000, 3600, 2400, 1200, 600);
         assertEquals(135, payload.bloodSugar());
         assertEquals(1, payload.sugarTrend());
         assertEquals(3000, payload.bandageTicks());
@@ -461,11 +461,12 @@ public class ModLogicTest {
         assertEquals(3600, payload.splintTicks());
         assertEquals(2400, payload.elixirTicks());
         assertEquals(1200, payload.memoryTicks());
+        assertEquals(600, payload.feverCoolTicks());
         assertNotNull(DiseaseSyncPayload.CODEC);
     }
 
     @Test
-    public void testMedicineAssetsAndResourcesPresent() {
+    public void testMedicineAssetsAndResourcesPresent() throws Exception {
         String[] itemNames = {
                 "glucometer", "empty_syringe", "insulin_syringe", "glucose_tablet", "bandage", "sedative",
                 "nasal_drops", "inhaler", "splint", "herbal_elixir", "memory_tablet"
@@ -480,12 +481,15 @@ public class ModLogicTest {
         }
         String[] sounds = {
                 "glucometer_beep.ogg", "syringe_inject.ogg", "bandage_wrap1.ogg", "bandage_wrap2.ogg", "medicine_use.ogg",
-                "nasal_spray.ogg", "inhaler_puff.ogg", "splint_apply1.ogg", "splint_apply2.ogg"
+                "nasal_spray.ogg", "inhaler_puff.ogg", "splint_apply1.ogg", "splint_apply2.ogg",
+                "bone_crack1.ogg", "bone_crack2.ogg"
         };
         for (String s : sounds) {
             assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/sounds/" + s),
                     "Missing OGG sound: " + s);
         }
+        String soundsJson = new String(ModLogicTest.class.getResourceAsStream("/assets/diseases/sounds.json").readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(soundsJson.contains("\"bone_crack\""), "sounds.json must declare bone_crack");
         String[] recipes = {
                 "glucometer", "empty_syringe", "insulin_syringe_brown", "insulin_syringe_red",
                 "glucose_tablet", "bandage", "sedative",
@@ -789,7 +793,7 @@ public class ModLogicTest {
     }
 
     @Test
-    public void testDiabetesHealSugarConsumption() throws Exception {
+    public void testRealisticDiabetesWaveStressAndSprint() throws Exception {
         Class<?> playerStateClass = null;
         for (Class<?> c : DiseaseManager.class.getDeclaredClasses()) {
             if (c.getSimpleName().equals("PlayerState")) {
@@ -801,25 +805,80 @@ public class ModLogicTest {
         var ctor = playerStateClass.getDeclaredConstructor();
         ctor.setAccessible(true);
         Object st = ctor.newInstance();
-        Method consumeHeal = DiseaseManager.class.getDeclaredMethod("consumeHealSugar", playerStateClass, float.class);
-        consumeHeal.setAccessible(true);
+        Method stepSugar = DiseaseManager.class.getDeclaredMethod("stepDiabetesSugar", playerStateClass, boolean.class, boolean.class, int.class);
+        stepSugar.setAccessible(true);
+        Field fSugar = playerStateClass.getDeclaredField("bloodSugar");
+        Field fDrift = playerStateClass.getDeclaredField("sugarDrift");
+        Field fDriftTicks = playerStateClass.getDeclaredField("sugarDriftTicks");
+        Field fDriftCd = playerStateClass.getDeclaredField("sugarDriftCooldown");
+        Field fTrend = playerStateClass.getDeclaredField("sugarTrend");
+        Field fTrendTicks = playerStateClass.getDeclaredField("sugarTrendTicks");
+        for (Field f : new Field[]{fSugar, fDrift, fDriftTicks, fDriftCd, fTrend, fTrendTicks}) {
+            f.setAccessible(true);
+        }
 
-        // First sample initializes lastHealth even if wounded
-        assertEquals(0, (int) consumeHeal.invoke(null, st, 14.0f));
-        // Staying wounded with no regeneration drains 0 extra sugar
-        assertEquals(0, (int) consumeHeal.invoke(null, st, 14.0f));
-        // Taking damage drains 0 sugar
-        assertEquals(0, (int) consumeHeal.invoke(null, st, 10.0f));
-        // Partial healing accumulates until a full 1.0 HP is restored
-        assertEquals(0, (int) consumeHeal.invoke(null, st, 10.5f));
-        assertEquals(1, (int) consumeHeal.invoke(null, st, 11.0f));
-        // Normal 1.0 HP heal drains 1 sugar
-        assertEquals(1, (int) consumeHeal.invoke(null, st, 12.0f));
-        // Big heal caps at 4 per second and carries the rest in buffer
-        assertEquals(4, (int) consumeHeal.invoke(null, st, 22.0f));
-        assertEquals(4, (int) consumeHeal.invoke(null, st, 22.0f));
-        assertEquals(2, (int) consumeHeal.invoke(null, st, 22.0f));
-        assertEquals(0, (int) consumeHeal.invoke(null, st, 22.0f));
+        // First roll never picks flat 0; falling wave (rolledPhase = 10 -> drift -1) drops sugar by 1 every 2 seconds
+        fSugar.setInt(st, 100);
+        for (int i = 0; i < 4; i++) {
+            stepSugar.invoke(null, st, false, false, 10);
+        }
+        assertEquals(-1, fDrift.getInt(st));
+        assertEquals(98, fSugar.getInt(st));
+        assertEquals(-1, fTrend.getInt(st));
+
+        // Rising natural wave (rolledPhase = 80 -> drift +1) raises sugar by 1 every 2 seconds
+        fDriftTicks.setInt(st, 0);
+        fTrendTicks.setInt(st, 0);
+        for (int i = 0; i < 4; i++) {
+            stepSugar.invoke(null, st, false, false, 80);
+        }
+        assertEquals(1, fDrift.getInt(st));
+        assertEquals(100, fSugar.getInt(st));
+        assertEquals(1, fTrend.getInt(st));
+
+        // Subsequent steady wave (rolledPhase = 50 -> drift 0): stress raises by +1 every 2 steps, sprint drops by -1 immediately
+        fDriftTicks.setInt(st, 0);
+        fTrendTicks.setInt(st, 0);
+        stepSugar.invoke(null, st, false, false, 50);
+        assertEquals(0, fDrift.getInt(st));
+        assertEquals(0, fTrend.getInt(st));
+        for (int i = 0; i < 2; i++) {
+            stepSugar.invoke(null, st, false, true, 50);
+        }
+        assertEquals(101, fSugar.getInt(st), "Stress/pain should gently nudge blood sugar up");
+
+        fTrendTicks.setInt(st, 0);
+        stepSugar.invoke(null, st, true, false, 50);
+        assertEquals(100, fSugar.getInt(st), "Sprint drain should pull blood sugar down");
+        assertEquals(-1, fTrend.getInt(st));
+    }
+
+    @Test
+    public void testPhobiaClassificationAndVertigoMultiplier() throws Exception {
+        int phobias = 0;
+        for (Disease d : Disease.values()) {
+            if (d.isPhobia()) {
+                phobias++;
+            }
+        }
+        assertEquals(4, phobias, "Expected exactly 4 phobias");
+        assertTrue(Disease.ACROPHOBIA.isPhobia());
+        assertTrue(Disease.AQUAPHOBIA.isPhobia());
+        assertTrue(Disease.CLAUSTROPHOBIA.isPhobia());
+        assertTrue(Disease.HELIOPHOBIA.isPhobia());
+        assertFalse(Disease.DIABETES.isPhobia());
+        assertFalse(Disease.ALLERGY.isPhobia());
+        assertFalse(Disease.OCD.isPhobia());
+
+        Method mult = DiseasesClient.class.getDeclaredMethod("vertigoMultiplier", boolean.class, double.class, boolean.class, boolean.class, float.class);
+        mult.setAccessible(true);
+        float sneak = (float) mult.invoke(null, true, 0.05, false, false, 0.0f);
+        float still = (float) mult.invoke(null, false, 0.0, false, false, 0.0f);
+        float walk = (float) mult.invoke(null, false, 0.12, false, false, 0.0f);
+        float sprint = (float) mult.invoke(null, false, 0.25, true, false, 0.0f);
+        float cap = (float) mult.invoke(null, false, 0.25, true, true, 0.8f);
+        assertTrue(sneak <= still && still < walk && walk < sprint);
+        assertEquals(1.9f, cap, 0.001f);
     }
 
     @Test

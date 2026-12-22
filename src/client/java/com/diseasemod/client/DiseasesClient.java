@@ -27,13 +27,18 @@ import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.resources.language.I18n;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 public class DiseasesClient implements ClientModInitializer {
@@ -52,11 +57,15 @@ public class DiseasesClient implements ClientModInitializer {
     private static int hiccupCooldown = 400;
     private static int tickAge = 0;
     private static final int BANNER_TOTAL = 100; // баннер висит 5 секунд
+    private static String bannerHeadKey = "hud.diseases.banner_title";
     private static String bannerTitleKey = "";
     private static int bannerTicks = 0;
     private static int paranoiaCooldown = 1500;
     private static int feverCooldown = 900;
     private static int feverTicks = 0;
+    private static boolean clientFeverHot = false;
+    private static float lastVertigoYaw = Float.NaN;
+    private static float vertigoTurnBoost = 0f;
     private static boolean lastDeaf = false;
     private static volatile boolean panicking = false;
     private static int panicBeatTicks = 0;
@@ -70,6 +79,7 @@ public class DiseasesClient implements ClientModInitializer {
     private static volatile int splintTicks = 0;
     private static volatile int elixirTicks = 0;
     private static volatile int memoryTicks = 0;
+    private static volatile int feverCoolTicks = 0;
 
     private static boolean isEffectsEnabled(LocalPlayer player) {
         return player != null && !player.isCreative() && !player.isSpectator();
@@ -113,6 +123,7 @@ public class DiseasesClient implements ClientModInitializer {
             if (synced) {
                 for (Disease d : out) {
                     if (!old.contains(d)) {
+                        bannerHeadKey = d.isPhobia() ? "hud.diseases.banner_title_phobia" : "hud.diseases.banner_title";
                         bannerTitleKey = d.titleKey();
                         bannerTicks = BANNER_TOTAL;
                     }
@@ -134,6 +145,7 @@ public class DiseasesClient implements ClientModInitializer {
             splintTicks = payload.splintTicks();
             elixirTicks = payload.elixirTicks();
             memoryTicks = payload.memoryTicks();
+            feverCoolTicks = payload.feverCoolTicks();
             AmnesiaTracker.active = out.contains(Disease.AMNESIA) && memoryTicks <= 0;
             if (!panicking) {
                 panicBeatTicks = 0;
@@ -159,6 +171,7 @@ public class DiseasesClient implements ClientModInitializer {
             StutterTracker.ids = java.util.Set.of();
             StutterTracker.currentSender = null;
             bannerTicks = 0;
+            bannerHeadKey = "hud.diseases.banner_title";
             bannerTitleKey = "";
             panicking = false;
             panicBeatTicks = 0;
@@ -172,9 +185,13 @@ public class DiseasesClient implements ClientModInitializer {
             splintTicks = 0;
             elixirTicks = 0;
             memoryTicks = 0;
+            feverCoolTicks = 0;
             seizureTicks = 0;
             sleepTicks = 0;
             feverTicks = 0;
+            clientFeverHot = false;
+            lastVertigoYaw = Float.NaN;
+            vertigoTurnBoost = 0f;
             spasmCooldown = 100;
             schizoCooldown = 400;
             epilepsyCooldown = 2400;
@@ -194,6 +211,49 @@ public class DiseasesClient implements ClientModInitializer {
                 DiseasesClient::render);
     }
 
+    static float vertigoMultiplier(boolean sneaking, double horizSpeed, boolean sprinting, boolean airborne, float turnBoost) {
+        float base;
+        if (sneaking) {
+            base = 0.3f;
+        } else if (horizSpeed < 0.02 && turnBoost < 0.05f && !airborne) {
+            base = 0.35f;
+        } else if (sprinting || airborne) {
+            base = 1.6f;
+        } else {
+            base = 1.0f;
+        }
+        return Math.min(1.9f, base + turnBoost);
+    }
+
+    private static boolean isClientNearHeatSource(LocalPlayer player, ClientLevel level) {
+        if (level == null) {
+            return false;
+        }
+        if (level.dimension() == Level.NETHER) {
+            return true;
+        }
+        BlockPos feet = player.blockPosition();
+        BlockPos eyePos = BlockPos.containing(player.getX(), player.getEyeY(), player.getZ());
+        if (level.dimensionType().hasSkyLight()
+                && level.isBrightOutside()
+                && !level.isRaining()
+                && level.getBiome(feet).value().getBaseTemperature() >= 1.5f
+                && level.canSeeSky(eyePos)) {
+            return true;
+        }
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dy = -2; dy <= 2; dy++) {
+                for (int dz = -3; dz <= 3; dz++) {
+                    BlockState bs = level.getBlockState(feet.offset(dx, dy, dz));
+                    if (bs.is(BlockTags.FIRE) || bs.is(Blocks.LAVA) || bs.is(Blocks.MAGMA_BLOCK)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     static void resetInactiveEffectTimers(List<Disease> active) {
         if (!active.contains(Disease.EPILEPSY)) {
             seizureTicks = 0;
@@ -206,6 +266,11 @@ public class DiseasesClient implements ClientModInitializer {
         if (!active.contains(Disease.FEVER)) {
             feverTicks = 0;
             feverCooldown = 900;
+            clientFeverHot = false;
+        }
+        if (!active.contains(Disease.VERTIGO)) {
+            lastVertigoYaw = Float.NaN;
+            vertigoTurnBoost = 0f;
         }
         if (!active.contains(Disease.CEREBRAL_PALSY)) {
             spasmCooldown = 100;
@@ -299,10 +364,28 @@ public class DiseasesClient implements ClientModInitializer {
 
         tickAge++;
 
-        // Головокружение: камера плавно "плывёт"
+        // Головокружение: сильнее при беге, прыжках и резких поворотах; тише в покое и на приседе
         if (list.contains(Disease.VERTIGO)) {
-            player.setYRot(player.getYRot() + (float) Math.sin(tickAge * 0.07) * 0.35f);
-            player.setXRot(Mth.clamp(player.getXRot() + (float) Math.cos(tickAge * 0.05) * 0.25f, -90f, 90f));
+            float curYaw = player.getYRot();
+            if (!Float.isNaN(lastVertigoYaw)) {
+                float diff = Math.abs(Mth.wrapDegrees(curYaw - lastVertigoYaw));
+                if (diff > 6f && diff < 90f) {
+                    vertigoTurnBoost = Math.min(0.8f, vertigoTurnBoost + diff * 0.015f);
+                }
+            }
+            vertigoTurnBoost *= 0.9f;
+            float mult = vertigoMultiplier(
+                    player.isShiftKeyDown(),
+                    player.getDeltaMovement().horizontalDistance(),
+                    player.isSprinting(),
+                    !player.onGround(),
+                    vertigoTurnBoost);
+            player.setYRot(player.getYRot() + (float) Math.sin(tickAge * 0.07) * 0.35f * mult);
+            player.setXRot(Mth.clamp(player.getXRot() + (float) Math.cos(tickAge * 0.05) * 0.25f * mult, -90f, 90f));
+            lastVertigoYaw = player.getYRot();
+        } else {
+            lastVertigoYaw = Float.NaN;
+            vertigoTurnBoost = 0f;
         }
 
         // Эпилепсия: редкие приступы (без мигания): замирание и сильная тряска
@@ -366,19 +449,26 @@ public class DiseasesClient implements ClientModInitializer {
             }
         }
 
-        // Лихорадка: периодический озноб - камеру трясёт (травяной эликсир временно успокаивает озноб)
-        if (list.contains(Disease.FEVER) && elixirTicks <= 0) {
+        // Лихорадка: в жаре (Незер, пустыня днём, у огня/лавы) озноб чаще и сильнее; эликсир и бутылочка воды охлаждают
+        if (list.contains(Disease.FEVER) && elixirTicks <= 0 && feverCoolTicks <= 0) {
+            if (tickAge % 20 == 0) {
+                clientFeverHot = isClientNearHeatSource(player, mc.level);
+            }
             if (feverTicks > 0) {
                 feverTicks--;
-                shake(player, 2.2f);
-            } else if (--feverCooldown <= 0) {
-                feverCooldown = 400 + RNG.nextInt(600);
-                feverTicks = 120;
-                player.displayClientMessage(
-                        Component.translatable("msg.diseases.fever_chills").withStyle(ChatFormatting.GRAY), true);
+                shake(player, clientFeverHot ? 2.8f : 2.2f);
+            } else {
+                feverCooldown -= clientFeverHot ? 2 : 1;
+                if (feverCooldown <= 0) {
+                    feverCooldown = 400 + RNG.nextInt(600);
+                    feverTicks = clientFeverHot ? 140 : 120;
+                    player.displayClientMessage(
+                            Component.translatable("msg.diseases.fever_chills").withStyle(ChatFormatting.GRAY), true);
+                }
             }
         } else {
             feverTicks = 0;
+            clientFeverHot = false;
         }
 
         // Паническая атака: быстрое сердцебиение, пульсация краёв экрана и лёгкая дрожь в такт ударам
@@ -476,7 +566,7 @@ public class DiseasesClient implements ClientModInitializer {
         if (a < 8) {
             return;
         }
-        String head = I18n.get("hud.diseases.banner_title");
+        String head = I18n.get(bannerHeadKey);
         String title = bannerTitleKey.isEmpty() ? "" : I18n.get(bannerTitleKey);
         int w = Math.max(font.width(head), font.width(title)) + 28;
         int cx = graphics.guiWidth() / 2;
@@ -582,6 +672,9 @@ public class DiseasesClient implements ClientModInitializer {
         }
         if (memoryTicks > 0) {
             extraLines.add(new StatusLine(I18n.get("hud.diseases.timer.memory", formatTime(memoryTicks)), 0xFFD299FF));
+        }
+        if (feverCoolTicks > 0) {
+            extraLines.add(new StatusLine(I18n.get("hud.diseases.timer.cool", formatTime(feverCoolTicks)), 0xFF66CCFF));
         }
 
         String header = I18n.get(list.isEmpty() ? "hud.diseases.header_empty" : "hud.diseases.header");

@@ -26,7 +26,8 @@ public record DiseaseSyncPayload(
         int inhalerTicks,
         int splintTicks,
         int elixirTicks,
-        int memoryTicks
+        int memoryTicks,
+        int feverCoolTicks
 ) implements CustomPacketPayload {
     public static final Identifier PAYLOAD_ID = Identifier.fromNamespaceAndPath(Diseases.MOD_ID, "sync");
     public static final CustomPacketPayload.Type<DiseaseSyncPayload> ID = new CustomPacketPayload.Type<>(PAYLOAD_ID);
@@ -48,6 +49,7 @@ public record DiseaseSyncPayload(
                 buf.writeVarInt(payload.splintTicks());
                 buf.writeVarInt(payload.elixirTicks());
                 buf.writeVarInt(payload.memoryTicks());
+                buf.writeVarInt(payload.feverCoolTicks());
             },
             buf -> new DiseaseSyncPayload(
                     IDS_CODEC.decode(buf),
@@ -56,6 +58,7 @@ public record DiseaseSyncPayload(
                     buf.readBoolean(),
                     buf.readVarInt(),
                     buf.readInt(),
+                    buf.readVarInt(),
                     buf.readVarInt(),
                     buf.readVarInt(),
                     buf.readVarInt(),

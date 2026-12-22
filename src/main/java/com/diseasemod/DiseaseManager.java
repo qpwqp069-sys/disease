@@ -64,6 +64,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageType;
+import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
@@ -77,7 +78,11 @@ import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.alchemy.PotionContents;
+import net.minecraft.world.item.alchemy.Potions;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CampfireBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.LevelResource;
 
@@ -108,6 +113,13 @@ public final class DiseaseManager {
     private static final int SPLINT_DURATION = 4 * 60 * 20;
     private static final int ELIXIR_DURATION = 3 * 60 * 20;
     private static final int MEMORY_DURATION = 3 * 60 * 20;
+    private static final int WATER_COOL_DURATION = 60 * 20;
+    private static final int ANEMIA_EXERTION_LIMIT = 240;
+    private static final int ANEMIA_COOLDOWN = 20 * 20;
+    private static final int HEMOPHILIA_BLEED_COOLDOWN = 15 * 20;
+    private static final int DIABETES_DRIFT_STEP_SEC = 2;
+    private static final int DIABETES_STRESS_STEP_SEC = 2;
+    private static final int DIABETES_SPRINT_TICKS = 40;
     private static final float DIABETES_CRIT_DAMAGE = 2.0f;
     private static volatile Map<Item, Integer> foodSugarDeltaMap = null;
 
@@ -142,8 +154,19 @@ public final class DiseaseManager {
         int bloodSugar = NORMAL_SUGAR;
         int sugarTrend = 0;
         int sugarTrendTicks = 0;
-        float lastHealth = -1f;
-        float healSugarBuffer = 0f;
+        int sugarDrift = 0;
+        int sugarDriftTicks = 0;
+        int sugarDriftCooldown = 0;
+        int sugarSprintTicks = 0;
+        int stressSugarTicks = 0;
+        int stressStepTicks = 0;
+        int bleedCooldown = 0;
+        int anemiaExertion = 0;
+        int anemiaCooldown = 0;
+        int anemiaLastJumps = -1;
+        boolean harshAir = false;
+        boolean feverHot = false;
+        int feverCoolTicks = 0;
         int bandageTicks = 0;
         int sedativeTicks = 0;
         int allergyGuardTicks = 0;
@@ -266,14 +289,19 @@ public final class DiseaseManager {
     public static void init() {
         ServerLifecycleEvents.SERVER_STARTED.register(DiseaseManager::load);
 
-        // Остеопороз: урон от падения удваивается (даже смертельное падение даёт кастомное сообщение о смерти)
+        // Остеопороз: урон от падения удваивается со звуком хруста костей
         ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) -> {
             if (entity instanceof ServerPlayer sp && amount > 0f
+                    && !sp.isCreative() && !sp.isSpectator()
                     && source.is(DamageTypeTags.IS_FALL)
                     && !source.is(OSTEOPOROSIS_DAMAGE)
                     && state(sp).has(Disease.OSTEOPOROSIS)
                     && state(sp).splintTicks == 0) {
-                sp.hurtServer((ServerLevel) sp.level(), diseaseSource(sp, "osteoporosis"), amount * 2f);
+                ServerLevel lvl = (ServerLevel) sp.level();
+                lvl.playSound(null, sp.getX(), sp.getY(), sp.getZ(),
+                        Diseases.BONE_CRACK_SOUND, SoundSource.PLAYERS, 1.0f,
+                        0.92f + ThreadLocalRandom.current().nextFloat() * 0.16f);
+                sp.hurtServer(lvl, diseaseSource(sp, "osteoporosis"), amount * 2f);
                 return false;
             }
             return true;
@@ -287,8 +315,28 @@ public final class DiseaseManager {
         });
 
         ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamageTaken, damageTaken, blocked) -> {
-            if (entity instanceof ServerPlayer sp && damageTaken >= 1.0f && !source.is(OSTEOPOROSIS_DAMAGE)) {
-                tryWeakHandsDrop(sp, 25);
+            if (entity instanceof ServerPlayer sp && sp.isAlive() && damageTaken >= 1.0f
+                    && !sp.isCreative() && !sp.isSpectator()) {
+                if (!source.is(OSTEOPOROSIS_DAMAGE)) {
+                    tryWeakHandsDrop(sp, 25);
+                }
+                boolean trauma = isPhysicalTrauma(source);
+                PlayerState st = state(sp);
+                if (trauma && st.has(Disease.DIABETES)) {
+                    st.stressSugarTicks = 10;
+                }
+                if (trauma && st.has(Disease.HEMOPHILIA) && st.bleedCooldown <= 0) {
+                    if (st.bandageTicks > 0) {
+                        st.bleedCooldown = 200;
+                        sp.displayClientMessage(
+                                Component.translatable("msg.diseases.hemophilia_blocked").withStyle(ChatFormatting.GREEN), true);
+                    } else {
+                        st.bleedCooldown = HEMOPHILIA_BLEED_COOLDOWN;
+                        sp.addEffect(new MobEffectInstance(MobEffects.POISON, 80, 0, false, false, false));
+                        sp.displayClientMessage(
+                                Component.translatable("msg.diseases.hemophilia_bleed").withStyle(ChatFormatting.DARK_RED), true);
+                    }
+                }
             }
         });
 
@@ -454,13 +502,11 @@ public final class DiseaseManager {
         }
         if (d == Disease.DIABETES) {
             st.bloodSugar = NORMAL_SUGAR;
-            st.sugarTrend = 0;
-            st.sugarTrendTicks = 0;
-            st.lastHealth = -1f;
-            st.healSugarBuffer = 0f;
+            resetDiabetesTransients(st);
         }
         syncAttributes(p, st);
-        p.sendSystemMessage(Component.translatable("msg.diseases.granted_prefix").withStyle(ChatFormatting.RED)
+        String prefixKey = d.isPhobia() ? "msg.diseases.granted_prefix_phobia" : "msg.diseases.granted_prefix";
+        p.sendSystemMessage(Component.translatable(prefixKey).withStyle(ChatFormatting.RED)
                 .append(Component.translatable(d.titleKey()).withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD))
                 .append(Component.literal(" - ").withStyle(ChatFormatting.GRAY))
                 .append(Component.translatable(d.descriptionKey()).withStyle(ChatFormatting.GRAY)));
@@ -482,15 +528,30 @@ public final class DiseaseManager {
         return grant(p, free.get(ThreadLocalRandom.current().nextInt(free.size())));
     }
 
+    private static void resetDiabetesTransients(PlayerState st) {
+        st.sugarTrend = 0;
+        st.sugarTrendTicks = 0;
+        st.sugarDrift = 0;
+        st.sugarDriftTicks = 0;
+        st.sugarDriftCooldown = 0;
+        st.sugarSprintTicks = 0;
+        st.stressSugarTicks = 0;
+        st.stressStepTicks = 0;
+    }
+
     private static void resetTransientState(PlayerState st) {
         st.task = null;
         st.sprintTicks = 0;
         st.weakSprintTicks = 0;
         st.dropCooldown = 0;
-        st.sugarTrend = 0;
-        st.sugarTrendTicks = 0;
-        st.lastHealth = -1f;
-        st.healSugarBuffer = 0f;
+        st.bleedCooldown = 0;
+        st.anemiaExertion = 0;
+        st.anemiaCooldown = 0;
+        st.anemiaLastJumps = -1;
+        st.harshAir = false;
+        st.feverHot = false;
+        st.feverCoolTicks = 0;
+        resetDiabetesTransients(st);
         st.bandageTicks = 0;
         st.sedativeTicks = 0;
         st.allergyGuardTicks = 0;
@@ -533,10 +594,19 @@ public final class DiseaseManager {
         }
         if (removed == Disease.DIABETES) {
             st.bloodSugar = NORMAL_SUGAR;
-            st.sugarTrend = 0;
-            st.sugarTrendTicks = 0;
-            st.lastHealth = -1f;
-            st.healSugarBuffer = 0f;
+            resetDiabetesTransients(st);
+        }
+        if (removed == Disease.HEMOPHILIA) {
+            st.bleedCooldown = 0;
+        }
+        if (removed == Disease.ANEMIA) {
+            st.anemiaExertion = 0;
+            st.anemiaCooldown = 0;
+            st.anemiaLastJumps = -1;
+        }
+        if (removed == Disease.FEVER) {
+            st.feverHot = false;
+            st.feverCoolTicks = 0;
         }
         resetExposureForDisease(st, removed);
         st.panicking = isPanicActive(p, st);
@@ -572,8 +642,10 @@ public final class DiseaseManager {
         }
         if (!st.has(Disease.DIABETES)) {
             removeIfHidden(p, MobEffects.HUNGER);
-            removeIfHidden(p, MobEffects.WEAKNESS);
             removeIfHidden(p, MobEffects.NAUSEA);
+        }
+        if (!st.has(Disease.DIABETES) && !st.has(Disease.FEVER)) {
+            removeIfHidden(p, MobEffects.WEAKNESS);
         }
         if (!st.has(Disease.NIGHT_BLINDNESS) && !st.has(Disease.ANEMIA)
                 && !st.has(Disease.AQUAPHOBIA) && !st.has(Disease.CLAUSTROPHOBIA)
@@ -646,7 +718,8 @@ public final class DiseaseManager {
                 st.inhalerTicks,
                 st.splintTicks,
                 st.elixirTicks,
-                st.memoryTicks));
+                st.memoryTicks,
+                st.feverCoolTicks));
     }
 
     private static void syncAttributes(ServerPlayer p, PlayerState st) {
@@ -677,8 +750,13 @@ public final class DiseaseManager {
             st.sprintTicks = 0;
             st.weakSprintTicks = 0;
             st.dropCooldown = 0;
-            st.lastHealth = -1f;
-            st.healSugarBuffer = 0f;
+            st.bleedCooldown = 0;
+            st.anemiaExertion = 0;
+            st.anemiaCooldown = 0;
+            st.anemiaLastJumps = -1;
+            st.harshAir = false;
+            st.feverHot = false;
+            resetDiabetesTransients(st);
             resetPhobiaExposure(st);
             if (wasPanicking) {
                 sync(p);
@@ -713,6 +791,15 @@ public final class DiseaseManager {
         if (st.memoryTicks > 0) {
             st.memoryTicks--;
         }
+        if (st.feverCoolTicks > 0) {
+            st.feverCoolTicks--;
+        }
+        if (st.bleedCooldown > 0) {
+            st.bleedCooldown--;
+        }
+        if (st.anemiaCooldown > 0) {
+            st.anemiaCooldown--;
+        }
 
         boolean refresh = p.tickCount % 40 == 0;
 
@@ -727,24 +814,45 @@ public final class DiseaseManager {
             syncAttributes(p, st);
         }
 
-        // Астма: после 5 секунд бега - приступ (темнота и невозможность бежать), если не действует ингалятор
+        // Астма: при беге и в плохом воздухе (Незер, дым костра, под водой) приступ копится быстрее; в чистом воздухе быстрее проходит
         if (st.has(Disease.ASTHMA)) {
+            if (p.tickCount % 10 == 0) {
+                st.harshAir = isHarshAir(p);
+            }
             if (st.inhalerTicks > 0) {
                 if (st.sprintTicks > 0) {
-                    st.sprintTicks--;
+                    st.sprintTicks = Math.max(0, st.sprintTicks - 2);
                 }
             } else if (p.isSprinting()) {
-                st.sprintTicks++;
-                p.causeFoodExhaustion(0.03f);
-                if (st.sprintTicks >= ASTHMA_SPRINT_LIMIT) {
-                    st.sprintTicks = 0;
-                    p.addEffect(new MobEffectInstance(MobEffects.BLINDNESS, 80, 0, false, false, false));
-                    p.displayClientMessage(
-                            Component.translatable("msg.diseases.asthma_attack").withStyle(ChatFormatting.RED), true);
+                st.sprintTicks += st.harshAir ? 2 : 1;
+                p.causeFoodExhaustion(st.harshAir ? 0.05f : 0.03f);
+            } else if (st.harshAir) {
+                if (p.tickCount % 12 == 0) {
+                    st.sprintTicks++;
                 }
-            } else if (st.sprintTicks > 0 && p.tickCount % 10 == 0) {
+            } else if (st.sprintTicks > 0 && p.tickCount % 2 == 0) {
                 st.sprintTicks--;
             }
+            if (st.inhalerTicks == 0 && st.sprintTicks >= ASTHMA_SPRINT_LIMIT) {
+                st.sprintTicks = 0;
+                p.addEffect(new MobEffectInstance(MobEffects.BLINDNESS, 80, 0, false, false, false));
+                p.displayClientMessage(
+                        Component.translatable("msg.diseases.asthma_attack").withStyle(ChatFormatting.RED), true);
+            }
+        } else {
+            st.harshAir = false;
+        }
+
+        // Лихорадка: в сильной жаре (Незер, пустыня днём, у огня/лавы) вызывает слабость, если нет эликсира или охлаждения водой
+        if (st.has(Disease.FEVER)) {
+            if (p.tickCount % 20 == 0) {
+                st.feverHot = isNearHeatSource(p);
+                if (st.feverHot && st.elixirTicks == 0 && st.feverCoolTicks == 0) {
+                    p.addEffect(new MobEffectInstance(MobEffects.WEAKNESS, 60, 0, false, false, false));
+                }
+            }
+        } else {
+            st.feverHot = false;
         }
 
         // Слабые руки: откат выпадения и шанс выронить предмет при затяжном беге
@@ -801,72 +909,178 @@ public final class DiseaseManager {
         // Фобии и аллергия (темнота, а при долгом пребывании - урон)
         applyFears(p, st);
 
-        // Гемофилия: периодически открывается кровотечение (не на тике 0 при входе, бинт сдерживает)
-        if (st.has(Disease.HEMOPHILIA) && p.tickCount > 0 && p.tickCount % 2400 == 0) {
-            if (st.bandageTicks > 0) {
-                p.displayClientMessage(
-                        Component.translatable("msg.diseases.hemophilia_blocked").withStyle(ChatFormatting.GREEN), true);
-            } else {
-                p.addEffect(new MobEffectInstance(MobEffects.POISON, 60, 0, false, false, false));
-                p.displayClientMessage(
-                        Component.translatable("msg.diseases.hemophilia_bleed").withStyle(ChatFormatting.DARK_RED), true);
-            }
-        }
+        // Гемофилия теперь срабатывает от реального физического урона (см. AFTER_DAMAGE), а не по таймеру.
 
-        // Анемия: слабость и периодическая темнота в глазах (не на тике 0 при входе)
-        if (st.has(Disease.ANEMIA) && p.tickCount > 0 && p.tickCount % 800 == 0) {
-            p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 80, 0, false, false, false));
-            p.displayClientMessage(
-                    Component.translatable("msg.diseases.anemia_darkness").withStyle(ChatFormatting.GRAY), true);
+        // Анемия: темнота в глазах от физической нагрузки (бег, прыжки, активное копание/удары), а не в покое
+        if (st.has(Disease.ANEMIA)) {
+            int jumps = p.tickCount % 10 == 0 ? jumpCount(p) : st.anemiaLastJumps;
+            if (st.anemiaCooldown > 0) {
+                if (st.anemiaExertion > 0 && p.tickCount % 5 == 0) {
+                    st.anemiaExertion--;
+                }
+                st.anemiaLastJumps = jumps;
+            } else {
+                if (p.isSprinting()) {
+                    st.anemiaExertion += 2;
+                } else if (p.swinging) {
+                    st.anemiaExertion += 1;
+                } else if (st.anemiaExertion > 0 && p.tickCount % 5 == 0) {
+                    st.anemiaExertion--;
+                }
+                if (p.tickCount % 10 == 0) {
+                    if (st.anemiaLastJumps >= 0 && jumps > st.anemiaLastJumps) {
+                        st.anemiaExertion += Math.min(3, jumps - st.anemiaLastJumps) * 25;
+                    }
+                    st.anemiaLastJumps = jumps;
+                }
+                if (st.anemiaExertion >= ANEMIA_EXERTION_LIMIT) {
+                    st.anemiaExertion = 0;
+                    st.anemiaCooldown = ANEMIA_COOLDOWN;
+                    p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 80, 0, false, false, false));
+                    p.displayClientMessage(
+                            Component.translatable("msg.diseases.anemia_darkness").withStyle(ChatFormatting.GRAY), true);
+                }
+            }
+        } else {
+            st.anemiaExertion = 0;
+            st.anemiaLastJumps = -1;
         }
 
     }
 
-    static int consumeHealSugar(PlayerState st, float currentHealth) {
-        if (st.lastHealth < 0f) {
-            st.lastHealth = currentHealth;
-            return 0;
+    private static boolean isPhysicalTrauma(DamageSource source) {
+        if (source.is(DamageTypeTags.IS_DROWNING)
+                || source.is(DamageTypeTags.IS_FREEZING)
+                || source.is(DamageTypes.STARVE)
+                || source.is(DamageTypes.MAGIC)
+                || source.is(DamageTypes.INDIRECT_MAGIC)
+                || source.is(DamageTypes.WITHER)
+                || source.is(DamageTypes.IN_WALL)) {
+            return false;
         }
-        if (currentHealth > st.lastHealth) {
-            st.healSugarBuffer += (currentHealth - st.lastHealth);
+        return !source.typeHolder().unwrapKey()
+                .map(k -> k.identifier().getNamespace().equals(Diseases.MOD_ID)
+                        && !k.identifier().getPath().equals("osteoporosis"))
+                .orElse(false);
+    }
+
+    private static boolean isHarshAir(ServerPlayer p) {
+        Level lvl = p.level();
+        if (lvl.dimension() == Level.NETHER
+                || (p.isUnderWater() && !p.hasEffect(MobEffects.WATER_BREATHING))) {
+            return true;
         }
-        st.lastHealth = currentHealth;
-        int drain = Math.min(4, (int) st.healSugarBuffer);
-        if (drain > 0) {
-            st.healSugarBuffer -= drain;
+        BlockPos c = p.blockPosition();
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dy = -3; dy <= 1; dy++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    BlockState bs = lvl.getBlockState(c.offset(dx, dy, dz));
+                    if (CampfireBlock.isLitCampfire(bs)) {
+                        return true;
+                    }
+                }
+            }
         }
-        return drain;
+        return false;
+    }
+
+    private static boolean isNearHeatSource(ServerPlayer p) {
+        ServerLevel lvl = (ServerLevel) p.level();
+        if (lvl.dimension() == Level.NETHER) {
+            return true;
+        }
+        BlockPos feet = p.blockPosition();
+        BlockPos eyePos = BlockPos.containing(p.getX(), p.getEyeY(), p.getZ());
+        if (lvl.dimensionType().hasSkyLight()
+                && lvl.isBrightOutside()
+                && !lvl.isRaining()
+                && lvl.getBiome(feet).value().getBaseTemperature() >= 1.5f
+                && lvl.canSeeSky(eyePos)) {
+            return true;
+        }
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dy = -2; dy <= 2; dy++) {
+                for (int dz = -3; dz <= 3; dz++) {
+                    BlockState bs = lvl.getBlockState(feet.offset(dx, dy, dz));
+                    if (bs.is(BlockTags.FIRE) || bs.is(Blocks.LAVA) || bs.is(Blocks.MAGMA_BLOCK)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    static int stepDiabetesSugar(PlayerState st, boolean sprintDrain, boolean stressed, int rolledPhase) {
+        if (st.sugarDriftTicks <= 0) {
+            boolean firstRoll = st.sugarDriftCooldown == 0;
+            if (firstRoll) {
+                st.sugarDrift = rolledPhase < 50 ? -1 : 1;
+            } else {
+                st.sugarDrift = rolledPhase < 45 ? -1 : (rolledPhase < 60 ? 0 : 1);
+            }
+            st.sugarDriftTicks = st.sugarDrift == 0 ? roll(12, 20) : roll(18, 35);
+            st.sugarDriftCooldown = DIABETES_DRIFT_STEP_SEC;
+        } else {
+            st.sugarDriftTicks--;
+        }
+
+        int delta = 0;
+        if (st.sugarDrift != 0 && --st.sugarDriftCooldown <= 0) {
+            st.sugarDriftCooldown = DIABETES_DRIFT_STEP_SEC;
+            delta += st.sugarDrift;
+        }
+        if (st.stressSugarTicks > 0) {
+            st.stressSugarTicks--;
+        }
+        if (stressed) {
+            if (++st.stressStepTicks >= DIABETES_STRESS_STEP_SEC) {
+                st.stressStepTicks = 0;
+                delta += 1;
+            }
+        } else if (st.stressStepTicks > 0) {
+            st.stressStepTicks--;
+        }
+        if (sprintDrain) {
+            delta -= 1;
+        }
+        int before = st.bloodSugar;
+        st.bloodSugar = clampSugar(before + delta);
+        if (st.sugarTrendTicks > 0) {
+            st.sugarTrendTicks--;
+        }
+        if (st.sugarTrendTicks == 0) {
+            if (delta > 0) {
+                st.sugarTrend = 1;
+                st.sugarTrendTicks = 3;
+            } else if (delta < 0) {
+                st.sugarTrend = -1;
+                st.sugarTrendTicks = 3;
+            } else {
+                st.sugarTrend = st.sugarDrift;
+            }
+        }
+        return delta;
     }
 
     /**
-     * Реалистичный диабет: сахар в крови (норма 70–140 мг/дл) постепенно тратится при движении
-     * и реальном восстановлении здоровья, и повышается от еды/глюкозы. Слишком низкий или слишком высокий сахар вызывает симптомы и урон.
+     * Реалистичный диабет: сахар в крови (норма 70–140 мг/дл) ощутимо колеблется волнами вверх/вниз (±1 каждые 2 с),
+     * дополнительно растёт от еды и стресса (+1 каждые 2 с при низком HP / после физ. урона) и падает при спринте (-1 каждые 2 с).
      */
     private static void tickDiabetes(ServerPlayer p, PlayerState st) {
+        if (p.isSprinting()) {
+            st.sugarSprintTicks++;
+        }
         if (p.tickCount % 20 != 0) {
             return;
         }
-        if (st.sugarTrendTicks > 0) {
-            st.sugarTrendTicks--;
-            if (st.sugarTrendTicks == 0) {
-                st.sugarTrend = 0;
-            }
+        boolean sprintDrain = st.sugarSprintTicks >= DIABETES_SPRINT_TICKS;
+        if (sprintDrain) {
+            st.sugarSprintTicks -= DIABETES_SPRINT_TICKS;
         }
-
-        int before = st.bloodSugar;
-        int healDrain = p.tickCount > 0 ? consumeHealSugar(st, p.getHealth()) : 0;
-        if (healDrain > 0) {
-            st.bloodSugar = clampSugar(st.bloodSugar - healDrain);
-        }
-        if (p.tickCount > 0 && p.tickCount % 100 == 0) {
-            st.bloodSugar = clampSugar(st.bloodSugar - 1);
-        }
-        if (p.tickCount > 0 && p.isSprinting() && p.tickCount % 80 == 0) {
-            st.bloodSugar = clampSugar(st.bloodSugar - 1);
-        }
-        if (st.bloodSugar < before && st.sugarTrend == 0) {
-            st.sugarTrend = -1;
-            st.sugarTrendTicks = 4;
+        boolean stressed = p.getHealth() < p.getMaxHealth() * 0.5f || st.stressSugarTicks > 0;
+        if (p.tickCount > 0) {
+            stepDiabetesSugar(st, sprintDrain, stressed, ThreadLocalRandom.current().nextInt(100));
         }
 
         int sugar = st.bloodSugar;
@@ -938,6 +1152,20 @@ public final class DiseaseManager {
             return;
         }
         PlayerState st = state(p);
+        if (stack.is(Items.POTION)) {
+            PotionContents contents = stack.get(DataComponents.POTION_CONTENTS);
+            if (contents != null && contents.is(Potions.WATER) && st.has(Disease.FEVER)) {
+                st.feverCoolTicks = Math.max(st.feverCoolTicks, WATER_COOL_DURATION);
+                if (!st.has(Disease.DIABETES) || st.bloodSugar >= SUGAR_NORM_LOW) {
+                    removeIfHidden(p, MobEffects.WEAKNESS);
+                }
+                removeDiseaseEffects(p);
+                sync(p);
+                p.displayClientMessage(
+                        Component.translatable("msg.diseases.fever_cooled").withStyle(ChatFormatting.AQUA), true);
+            }
+            return;
+        }
         if (!st.has(Disease.DIABETES)) {
             return;
         }
@@ -967,6 +1195,11 @@ public final class DiseaseManager {
         } else if (st.bloodSugar < before) {
             st.sugarTrend = -1;
             st.sugarTrendTicks = 12;
+        }
+        if (st.bloodSugar >= 40 && !st.has(Disease.NIGHT_BLINDNESS) && !st.has(Disease.ANEMIA)
+                && !st.has(Disease.AQUAPHOBIA) && !st.has(Disease.CLAUSTROPHOBIA)
+                && !st.has(Disease.ACROPHOBIA) && !st.has(Disease.HELIOPHOBIA)) {
+            removeIfHidden(p, MobEffects.DARKNESS);
         }
         if (st.bloodSugar >= SUGAR_NORM_LOW && st.bloodSugar < 180) {
             removeIfHidden(p, MobEffects.WEAKNESS);
@@ -1783,10 +2016,7 @@ public final class DiseaseManager {
                 }
                 if (d == Disease.DIABETES) {
                     st.bloodSugar = NORMAL_SUGAR;
-                    st.sugarTrend = 0;
-                    st.sugarTrendTicks = 0;
-                    st.lastHealth = -1f;
-                    st.healSugarBuffer = 0f;
+                    resetDiabetesTransients(st);
                 }
             }
         }

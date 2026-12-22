@@ -30,6 +30,8 @@ public class Diseases implements ModInitializer {
     public static final SoundEvent INHALER_PUFF_SOUND = SoundEvent.createVariableRangeEvent(INHALER_PUFF_ID);
     public static final Identifier SPLINT_APPLY_ID = Identifier.fromNamespaceAndPath(MOD_ID, "splint_apply");
     public static final SoundEvent SPLINT_APPLY_SOUND = SoundEvent.createVariableRangeEvent(SPLINT_APPLY_ID);
+    public static final Identifier BONE_CRACK_ID = Identifier.fromNamespaceAndPath(MOD_ID, "bone_crack");
+    public static final SoundEvent BONE_CRACK_SOUND = SoundEvent.createVariableRangeEvent(BONE_CRACK_ID);
 
     @Override
     public void onInitialize() {
@@ -42,6 +44,7 @@ public class Diseases implements ModInitializer {
         Registry.register(BuiltInRegistries.SOUND_EVENT, NASAL_SPRAY_ID, NASAL_SPRAY_SOUND);
         Registry.register(BuiltInRegistries.SOUND_EVENT, INHALER_PUFF_ID, INHALER_PUFF_SOUND);
         Registry.register(BuiltInRegistries.SOUND_EVENT, SPLINT_APPLY_ID, SPLINT_APPLY_SOUND);
+        Registry.register(BuiltInRegistries.SOUND_EVENT, BONE_CRACK_ID, BONE_CRACK_SOUND);
         ModItems.register();
         PayloadTypeRegistry.playS2C().register(DiseaseSyncPayload.ID, DiseaseSyncPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(ArmlessSyncPayload.ID, ArmlessSyncPayload.CODEC);
