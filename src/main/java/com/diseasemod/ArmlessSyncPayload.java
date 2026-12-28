@@ -10,6 +10,10 @@ import net.minecraft.resources.Identifier;
 
 /** Сервер -> все клиенты: номера сущностей игроков, у которых нет левой руки (чтобы рука не рисовалась). */
 public record ArmlessSyncPayload(List<Integer> ids) implements CustomPacketPayload {
+    public ArmlessSyncPayload {
+        ids = ids == null ? List.of() : List.copyOf(ids);
+    }
+
     public static final Identifier PAYLOAD_ID = Identifier.fromNamespaceAndPath(Diseases.MOD_ID, "armless");
     public static final CustomPacketPayload.Type<ArmlessSyncPayload> ID = new CustomPacketPayload.Type<>(PAYLOAD_ID);
     public static final StreamCodec<RegistryFriendlyByteBuf, ArmlessSyncPayload> CODEC = StreamCodec.composite(

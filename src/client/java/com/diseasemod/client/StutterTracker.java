@@ -99,16 +99,20 @@ public final class StutterTracker {
         }
 
         if (sender != null && isStuttering(sender)) {
-            int prefixEnd = fullText.indexOf("> ");
-            if (prefixEnd != -1) {
-                String prefix = fullText.substring(0, prefixEnd + 2);
-                String body = fullText.substring(prefixEnd + 2);
-                return Component.literal(prefix + stutter(body)).withStyle(message.getStyle());
+            if (!message.getSiblings().isEmpty()) {
+                return stutterAfterPrefixComponent(message);
             }
+            int prefixEnd = fullText.indexOf("> ");
             int colonIndex = fullText.indexOf(": ");
-            if (colonIndex != -1) {
-                String prefix = fullText.substring(0, colonIndex + 2);
-                String body = fullText.substring(colonIndex + 2);
+            int split = -1;
+            if (prefixEnd != -1 && (colonIndex == -1 || prefixEnd < colonIndex)) {
+                split = prefixEnd + 2;
+            } else if (colonIndex != -1) {
+                split = colonIndex + 2;
+            }
+            if (split != -1) {
+                String prefix = fullText.substring(0, split);
+                String body = fullText.substring(split);
                 return Component.literal(prefix + stutter(body)).withStyle(message.getStyle());
             }
             return stutterComponent(message);
@@ -144,6 +148,45 @@ public final class StutterTracker {
             }
         }
         return null;
+    }
+
+    /** Сохраняет все цвета, ClickEvent и HoverEvent у нестандартных сообщений с префиксом игрока (">" или ":"). */
+    private static Component stutterAfterPrefixComponent(Component root) {
+        boolean[] seenPrefix = {false};
+        Component res = stutterAfterPrefixRecursive(root, seenPrefix);
+        return seenPrefix[0] ? res : stutterComponent(root);
+    }
+
+    private static Component stutterAfterPrefixRecursive(Component comp, boolean[] seenPrefix) {
+        MutableComponent out;
+        if (comp.getContents() instanceof PlainTextContents ptc) {
+            String text = ptc.text();
+            if (seenPrefix[0]) {
+                out = Component.literal(stutter(text)).withStyle(comp.getStyle());
+            } else {
+                int prefixEnd = text.indexOf("> ");
+                int colonIndex = text.indexOf(": ");
+                int split = -1;
+                if (prefixEnd != -1 && (colonIndex == -1 || prefixEnd < colonIndex)) {
+                    split = prefixEnd + 2;
+                } else if (colonIndex != -1) {
+                    split = colonIndex + 2;
+                }
+                if (split != -1) {
+                    seenPrefix[0] = true;
+                    out = Component.literal(text.substring(0, split) + stutter(text.substring(split)))
+                            .withStyle(comp.getStyle());
+                } else {
+                    out = Component.literal(text).withStyle(comp.getStyle());
+                }
+            }
+        } else {
+            out = MutableComponent.create(comp.getContents()).withStyle(comp.getStyle());
+        }
+        for (Component sibling : comp.getSiblings()) {
+            out.append(stutterAfterPrefixRecursive(sibling, seenPrefix));
+        }
+        return out;
     }
 
     /** Рекурсивно заикает только текст, полностью сохраняя цвета, ClickEvent, HoverEvent и вложенные компоненты. */

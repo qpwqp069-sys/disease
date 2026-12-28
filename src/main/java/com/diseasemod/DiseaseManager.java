@@ -21,6 +21,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.mojang.brigadier.StringReader;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
@@ -42,6 +43,7 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.commands.arguments.EntityArgument;
+import net.minecraft.commands.arguments.selector.EntitySelectorParser;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
@@ -60,6 +62,7 @@ import net.minecraft.stats.Stats;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.world.Difficulty;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.damagesource.DamageSource;
@@ -68,6 +71,7 @@ import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
@@ -114,6 +118,9 @@ public final class DiseaseManager {
     private static final int ELIXIR_DURATION = 3 * 60 * 20;
     private static final int MEMORY_DURATION = 3 * 60 * 20;
     private static final int WATER_COOL_DURATION = 60 * 20;
+    private static final int REMISSION_DURATION = 30 * 20;
+    private static final int GLUCOMETER_ALARM_INTERVAL = 9 * 20;
+    private static final int HEMOPHILIA_BLEED_VISUAL_TICKS = 4 * 20;
     private static final int ANEMIA_EXERTION_LIMIT = 240;
     private static final int ANEMIA_COOLDOWN = 20 * 20;
     private static final int HEMOPHILIA_BLEED_COOLDOWN = 15 * 20;
@@ -161,6 +168,10 @@ public final class DiseaseManager {
         int stressSugarTicks = 0;
         int stressStepTicks = 0;
         int bleedCooldown = 0;
+        int bleedVisualTicks = 0;
+        int glucometerAlarmCooldown = 0;
+        int lastGlucometerAlarmKind = 0;
+        int remissionTicks = 0;
         int anemiaExertion = 0;
         int anemiaCooldown = 0;
         int anemiaLastJumps = -1;
@@ -289,26 +300,30 @@ public final class DiseaseManager {
     public static void init() {
         ServerLifecycleEvents.SERVER_STARTED.register(DiseaseManager::load);
 
-        // Остеопороз: урон от падения удваивается со звуком хруста костей
+        // Остеопороз: урон от падения удваивается со звуком хруста костей (эндер-жемчуг не считается переломом)
         ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) -> {
             if (entity instanceof ServerPlayer sp && amount > 0f
                     && !sp.isCreative() && !sp.isSpectator()
                     && source.is(DamageTypeTags.IS_FALL)
+                    && !source.is(DamageTypes.ENDER_PEARL)
                     && !source.is(OSTEOPOROSIS_DAMAGE)
                     && state(sp).has(Disease.OSTEOPOROSIS)
-                    && state(sp).splintTicks == 0) {
+                    && state(sp).splintTicks == 0
+                    && state(sp).remissionTicks == 0) {
                 ServerLevel lvl = (ServerLevel) sp.level();
-                lvl.playSound(null, sp.getX(), sp.getY(), sp.getZ(),
-                        Diseases.BONE_CRACK_SOUND, SoundSource.PLAYERS, 1.0f,
-                        0.92f + ThreadLocalRandom.current().nextFloat() * 0.16f);
-                sp.hurtServer(lvl, diseaseSource(sp, "osteoporosis"), amount * 2f);
+                if (sp.hurtServer(lvl, diseaseSource(sp, "osteoporosis"), amount * 2f)) {
+                    lvl.playSound(null, sp.getX(), sp.getY(), sp.getZ(),
+                            Diseases.BONE_CRACK_SOUND, SoundSource.PLAYERS, 1.0f,
+                            0.92f + ThreadLocalRandom.current().nextFloat() * 0.16f);
+                }
                 return false;
             }
             return true;
         });
         // Слабые руки: шанс выронить предмет из главной руки при ударе моба или получении урона
         AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
-            if (!world.isClientSide() && player instanceof ServerPlayer sp && hand == InteractionHand.MAIN_HAND) {
+            if (!world.isClientSide() && player instanceof ServerPlayer sp
+                    && hand == InteractionHand.MAIN_HAND && state(sp).remissionTicks == 0) {
                 tryWeakHandsDrop(sp, 22);
             }
             return InteractionResult.PASS;
@@ -316,10 +331,8 @@ public final class DiseaseManager {
 
         ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamageTaken, damageTaken, blocked) -> {
             if (entity instanceof ServerPlayer sp && sp.isAlive() && damageTaken >= 1.0f
-                    && !sp.isCreative() && !sp.isSpectator()) {
-                if (!source.is(OSTEOPOROSIS_DAMAGE)) {
-                    tryWeakHandsDrop(sp, 25);
-                }
+                    && !sp.isCreative() && !sp.isSpectator() && state(sp).remissionTicks == 0) {
+                tryWeakHandsDrop(sp, 25);
                 boolean trauma = isPhysicalTrauma(source);
                 PlayerState st = state(sp);
                 if (trauma && st.has(Disease.DIABETES)) {
@@ -332,7 +345,8 @@ public final class DiseaseManager {
                                 Component.translatable("msg.diseases.hemophilia_blocked").withStyle(ChatFormatting.GREEN), true);
                     } else {
                         st.bleedCooldown = HEMOPHILIA_BLEED_COOLDOWN;
-                        sp.addEffect(new MobEffectInstance(MobEffects.POISON, 80, 0, false, false, false));
+                        st.bleedVisualTicks = HEMOPHILIA_BLEED_VISUAL_TICKS;
+                        addModEffect(sp, MobEffects.POISON, 80, 0);
                         sp.displayClientMessage(
                                 Component.translatable("msg.diseases.hemophilia_bleed").withStyle(ChatFormatting.DARK_RED), true);
                     }
@@ -353,9 +367,11 @@ public final class DiseaseManager {
 
         ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, newPlayer, alive) -> {
             PlayerState st = state(newPlayer);
-            resetTransientState(st);
-            st.bloodSugar = NORMAL_SUGAR;
-            st.ocdCooldown = roll(OCD_MIN, OCD_MAX);
+            if (!alive) {
+                resetTransientState(st);
+                st.bloodSugar = NORMAL_SUGAR;
+                st.ocdCooldown = roll(OCD_MIN, OCD_MAX);
+            }
             syncAttributes(newPlayer, st);
             sync(newPlayer);
             broadcastArmless(((ServerLevel) newPlayer.level()).getServer());
@@ -364,7 +380,8 @@ public final class DiseaseManager {
 
         // Немота: сообщения в чат блокируются (кроме Креатива и Спектатора)
         ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, sender, params) -> {
-            if (!sender.isCreative() && !sender.isSpectator() && state(sender).has(Disease.MUTENESS)) {
+            if (!sender.isCreative() && !sender.isSpectator()
+                    && state(sender).remissionTicks == 0 && state(sender).has(Disease.MUTENESS)) {
                 sender.displayClientMessage(
                         Component.translatable("msg.diseases.mute_blocked").withStyle(ChatFormatting.RED), true);
                 return false;
@@ -372,17 +389,8 @@ public final class DiseaseManager {
             return true;
         });
 
-        // Немота: блокируем и команды, рассылающие сообщения в чат (/msg, /tell, /me, /say, /teammsg).
-        // Событие срабатывает только для команд с чат-выводом, поэтому белый список не нужен.
-        ServerMessageEvents.ALLOW_COMMAND_MESSAGE.register((message, source, params) -> {
-            ServerPlayer sp = source.getPlayer();
-            if (sp != null && !sp.isCreative() && !sp.isSpectator() && state(sp).has(Disease.MUTENESS)) {
-                sp.displayClientMessage(
-                        Component.translatable("msg.diseases.mute_blocked").withStyle(ChatFormatting.RED), true);
-                return false;
-            }
-            return true;
-        });
+        // Немота: /say и /me перехватываются событием, а /msg, /tell, /w, /teammsg, /tm — миксинами Mute*CommandMixin.
+        ServerMessageEvents.ALLOW_COMMAND_MESSAGE.register((message, source, params) -> !isMutedCommandBlocked(source));
 
         registerCommands();
     }
@@ -413,7 +421,9 @@ public final class DiseaseManager {
             PlayerState st = state(p);
 
             applyEffects(p, st);
-            tickOcd(server, p, st);
+            if (p.isAlive()) {
+                tickOcd(server, p, st);
+            }
 
             if (tickCounter % 20 == 0) {
                 sync(p); // обновляем таймеры в интерфейсе раз в секунду
@@ -545,6 +555,10 @@ public final class DiseaseManager {
         st.weakSprintTicks = 0;
         st.dropCooldown = 0;
         st.bleedCooldown = 0;
+        st.bleedVisualTicks = 0;
+        st.glucometerAlarmCooldown = 0;
+        st.lastGlucometerAlarmKind = 0;
+        st.remissionTicks = 0;
         st.anemiaExertion = 0;
         st.anemiaCooldown = 0;
         st.anemiaLastJumps = -1;
@@ -594,10 +608,13 @@ public final class DiseaseManager {
         }
         if (removed == Disease.DIABETES) {
             st.bloodSugar = NORMAL_SUGAR;
+            st.glucometerAlarmCooldown = 0;
+            st.lastGlucometerAlarmKind = 0;
             resetDiabetesTransients(st);
         }
         if (removed == Disease.HEMOPHILIA) {
             st.bleedCooldown = 0;
+            st.bleedVisualTicks = 0;
         }
         if (removed == Disease.ANEMIA) {
             st.anemiaExertion = 0;
@@ -607,6 +624,9 @@ public final class DiseaseManager {
         if (removed == Disease.FEVER) {
             st.feverHot = false;
             st.feverCoolTicks = 0;
+        }
+        if (st.diseases.isEmpty()) {
+            st.remissionTicks = 0;
         }
         resetExposureForDisease(st, removed);
         st.panicking = isPanicActive(p, st);
@@ -668,6 +688,47 @@ public final class DiseaseManager {
         removeIfHidden(p, MobEffects.NAUSEA);
     }
 
+    public static boolean isMutedCommandBlocked(CommandSourceStack source) {
+        ServerPlayer sp = source.getPlayer();
+        if (sp != null && !sp.isCreative() && !sp.isSpectator()
+                && state(sp).remissionTicks == 0 && state(sp).has(Disease.MUTENESS)) {
+            sp.displayClientMessage(
+                    Component.translatable("msg.diseases.mute_blocked").withStyle(ChatFormatting.RED), true);
+            return true;
+        }
+        return false;
+    }
+
+    /** Добавляет скрытый эффект болезни, НЕ стирая иконку и не перетирая активный ванильный эффект зелья/моба. */
+    private static void addModEffect(ServerPlayer p, Holder<MobEffect> effect, int duration, int amp) {
+        MobEffectInstance existing = p.getEffect(effect);
+        if (existing != null && existing.showIcon()) {
+            if (existing.getAmplifier() > amp || (existing.getAmplifier() == amp && existing.getDuration() > duration)) {
+                return;
+            }
+            p.addEffect(new MobEffectInstance(effect, duration, amp, existing.isAmbient(), existing.isVisible(), true));
+            return;
+        }
+        p.addEffect(new MobEffectInstance(effect, duration, amp, false, false, false));
+    }
+
+    private static void clearDiabetesEffectsForSugar(ServerPlayer p, PlayerState st) {
+        if (st.bloodSugar >= 40 && !st.has(Disease.NIGHT_BLINDNESS) && !st.has(Disease.ANEMIA)
+                && !st.has(Disease.AQUAPHOBIA) && !st.has(Disease.CLAUSTROPHOBIA)
+                && !st.has(Disease.ACROPHOBIA) && !st.has(Disease.HELIOPHOBIA)) {
+            removeIfHidden(p, MobEffects.DARKNESS);
+        }
+        if (st.bloodSugar >= SUGAR_NORM_LOW && !(st.has(Disease.FEVER) && st.feverHot && st.elixirTicks == 0 && st.feverCoolTicks == 0)) {
+            removeIfHidden(p, MobEffects.WEAKNESS);
+        }
+        if (st.bloodSugar >= SUGAR_NORM_LOW && st.bloodSugar <= SUGAR_NORM_HIGH) {
+            removeIfHidden(p, MobEffects.HUNGER);
+        }
+        if (st.bloodSugar < 180) {
+            removeIfHidden(p, MobEffects.NAUSEA);
+        }
+    }
+
     private static void removeIfHidden(ServerPlayer p, Holder<MobEffect> effect) {
         MobEffectInstance inst = p.getEffect(effect);
         if (inst != null && !inst.showIcon()) {
@@ -719,11 +780,12 @@ public final class DiseaseManager {
                 st.splintTicks,
                 st.elixirTicks,
                 st.memoryTicks,
-                st.feverCoolTicks));
+                st.feverCoolTicks,
+                st.remissionTicks));
     }
 
     private static void syncAttributes(ServerPlayer p, PlayerState st) {
-        boolean active = !p.isCreative() && !p.isSpectator();
+        boolean active = !p.isCreative() && !p.isSpectator() && st.remissionTicks == 0;
         syncModifier(p, Attributes.SCALE, DWARF_ID, -0.25, AttributeModifier.Operation.ADD_VALUE,
                 active && st.has(Disease.DWARFISM));
         syncModifier(p, Attributes.MAX_HEALTH, ANEMIA_ID, -4.0, AttributeModifier.Operation.ADD_VALUE,
@@ -742,34 +804,94 @@ public final class DiseaseManager {
                 active && st.has(Disease.HEART_DISEASE));
     }
 
-    // ===== Эффекты болезней (серверные) =====
-    private static void applyEffects(ServerPlayer p, PlayerState st) {
-        // Болезни не действуют в креативе и спектаторе: гасим панику, атрибуты и скрытые дебаффы.
-        if (p.isCreative() || p.isSpectator()) {
-            boolean wasPanicking = st.panicking;
-            st.sprintTicks = 0;
-            st.weakSprintTicks = 0;
-            st.dropCooldown = 0;
-            st.bleedCooldown = 0;
-            st.anemiaExertion = 0;
-            st.anemiaCooldown = 0;
-            st.anemiaLastJumps = -1;
-            st.harshAir = false;
-            st.feverHot = false;
-            resetDiabetesTransients(st);
-            resetPhobiaExposure(st);
-            if (wasPanicking) {
-                sync(p);
+    static int glucometerAlarmKind(int sugar) {
+        if (sugar < 55) return -1;
+        if (sugar >= 180) return 1;
+        return 0;
+    }
+
+    private static boolean hasGlucometerServer(ServerPlayer p) {
+        if (p.getOffhandItem().is(ModItems.GLUCOMETER)) {
+            return true;
+        }
+        if (p.containerMenu != null && p.containerMenu.getCarried().is(ModItems.GLUCOMETER)) {
+            return true;
+        }
+        var inv = p.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            if (inv.getItem(i).is(ModItems.GLUCOMETER)) {
+                return true;
             }
-            if (p.tickCount % 10 == 0) {
-                syncAttributes(p, st);
-                if (!st.diseases.isEmpty()) {
-                    clearModHiddenEffects(p);
-                }
-            }
+        }
+        return false;
+    }
+
+    private static void tickGlucometerAlarm(ServerPlayer p, PlayerState st) {
+        int kind = glucometerAlarmKind(st.bloodSugar);
+        if (kind == 0 || !hasGlucometerServer(p)) {
+            st.glucometerAlarmCooldown = 0;
+            st.lastGlucometerAlarmKind = 0;
             return;
         }
+        if (kind != st.lastGlucometerAlarmKind) {
+            st.glucometerAlarmCooldown = 0;
+            st.lastGlucometerAlarmKind = kind;
+        }
+        if (st.glucometerAlarmCooldown > 0) {
+            st.glucometerAlarmCooldown--;
+            return;
+        }
+        st.glucometerAlarmCooldown = GLUCOMETER_ALARM_INTERVAL;
+        boolean critical = st.bloodSugar < 40 || st.bloodSugar >= 205;
+        float pitch = kind < 0 ? 0.85f : 1.22f;
+        float volume = critical ? 1.5f : 1.15f;
+        ServerLevel lvl = (ServerLevel) p.level();
+        lvl.playSound(null, p.getX(), p.getY() + 1.0, p.getZ(),
+                Diseases.GLUCOMETER_ALARM_SOUND, SoundSource.PLAYERS, volume, pitch);
+        p.displayClientMessage(
+                Component.translatable(
+                        kind < 0 ? "msg.diseases.glucometer_alarm_low" : "msg.diseases.glucometer_alarm_high",
+                        String.valueOf(st.bloodSugar))
+                        .withStyle(kind < 0 ? ChatFormatting.RED : ChatFormatting.GOLD),
+                true);
+    }
 
+    /** Тотем бессмертия вызывает 30 секунд шоковой ремиссии, если у игрока есть болезни или фобии. */
+    public static void onTotemUsed(ServerPlayer p) {
+        if (p == null || p.isCreative() || p.isSpectator()) {
+            return;
+        }
+        PlayerState st = state(p);
+        if (st.diseases.isEmpty()) {
+            return;
+        }
+        st.remissionTicks = Math.max(st.remissionTicks, REMISSION_DURATION);
+        st.bleedVisualTicks = 0;
+        st.bleedCooldown = 0;
+        st.glucometerAlarmCooldown = 0;
+        st.lastGlucometerAlarmKind = 0;
+        resetDiabetesTransients(st);
+        if (st.task != null) {
+            st.task = null;
+            st.ocdCooldown = roll(OCD_MIN, OCD_MAX);
+        }
+        st.sprintTicks = 0;
+        st.weakSprintTicks = 0;
+        st.anemiaExertion = 0;
+        st.anemiaLastJumps = -1;
+        st.feverHot = false;
+        resetPhobiaExposure(st);
+        clearModHiddenEffects(p);
+        syncAttributes(p, st);
+        sync(p);
+        MinecraftServer server = ((ServerLevel) p.level()).getServer();
+        broadcastArmless(server);
+        broadcastStutter(server);
+        p.sendSystemMessage(
+                Component.translatable("msg.diseases.remission_started").withStyle(ChatFormatting.GOLD));
+    }
+
+    private static void decrementMedicineTimers(ServerPlayer p, PlayerState st) {
         if (st.bandageTicks > 0) {
             st.bandageTicks--;
         }
@@ -794,6 +916,75 @@ public final class DiseaseManager {
         if (st.feverCoolTicks > 0) {
             st.feverCoolTicks--;
         }
+    }
+
+    // ===== Эффекты болезней (серверные) =====
+    private static void applyEffects(ServerPlayer p, PlayerState st) {
+        // Болезни не действуют в креативе и спектаторе: гасим панику, атрибуты и скрытые дебаффы.
+        if (p.isCreative() || p.isSpectator()) {
+            boolean wasPanicking = st.panicking;
+            st.sprintTicks = 0;
+            st.weakSprintTicks = 0;
+            st.dropCooldown = 0;
+            st.bleedCooldown = 0;
+            st.bleedVisualTicks = 0;
+            st.glucometerAlarmCooldown = 0;
+            st.anemiaExertion = 0;
+            st.anemiaCooldown = 0;
+            st.anemiaLastJumps = -1;
+            st.harshAir = false;
+            st.feverHot = false;
+            resetDiabetesTransients(st);
+            resetPhobiaExposure(st);
+            if (wasPanicking) {
+                sync(p);
+            }
+            if (p.tickCount % 10 == 0) {
+                syncAttributes(p, st);
+                if (!st.diseases.isEmpty()) {
+                    clearModHiddenEffects(p);
+                }
+            }
+            return;
+        }
+
+        decrementMedicineTimers(p, st);
+        if (st.remissionTicks > 0) {
+            st.bleedVisualTicks = 0;
+            st.glucometerAlarmCooldown = 0;
+            st.lastGlucometerAlarmKind = 0;
+            resetDiabetesTransients(st);
+            st.sprintTicks = 0;
+            st.weakSprintTicks = 0;
+            st.anemiaExertion = 0;
+            st.anemiaLastJumps = -1;
+            st.feverHot = false;
+            resetPhobiaExposure(st);
+            if (--st.remissionTicks == 0) {
+                MinecraftServer server = ((ServerLevel) p.level()).getServer();
+                syncAttributes(p, st);
+                sync(p);
+                broadcastArmless(server);
+                broadcastStutter(server);
+                p.displayClientMessage(
+                        Component.translatable("msg.diseases.remission_ended").withStyle(ChatFormatting.YELLOW), true);
+            } else if (p.tickCount % 10 == 0) {
+                syncAttributes(p, st);
+                if (!st.diseases.isEmpty()) {
+                    clearModHiddenEffects(p);
+                }
+            }
+            return;
+        }
+
+        if (st.bleedVisualTicks > 0) {
+            if (st.bleedVisualTicks % 5 == 0) {
+                ((ServerLevel) p.level()).sendParticles(
+                        Diseases.BLOOD_DROP_PARTICLE, p.getX(), p.getY() + 0.95, p.getZ(),
+                        2, 0.22, 0.28, 0.22, 0.03);
+            }
+            st.bleedVisualTicks--;
+        }
         if (st.bleedCooldown > 0) {
             st.bleedCooldown--;
         }
@@ -804,10 +995,16 @@ public final class DiseaseManager {
         boolean refresh = p.tickCount % 40 == 0;
 
         if (st.has(Disease.BLINDNESS) && refresh) {
-            p.addEffect(new MobEffectInstance(MobEffects.BLINDNESS, 400, 0, false, false, false));
+            addModEffect(p, MobEffects.BLINDNESS, 400, 0);
         }
         if (st.has(Disease.DIABETES)) {
             tickDiabetes(p, st);
+            if (!p.isAlive() || st.remissionTicks > 0) {
+                return;
+            }
+            tickGlucometerAlarm(p, st);
+        } else {
+            st.glucometerAlarmCooldown = 0;
         }
         // Рост (карликовость/гигантизм), здоровье (анемия) и скорость (хромота) меняются через атрибуты
         if (p.tickCount % 10 == 0) {
@@ -835,7 +1032,7 @@ public final class DiseaseManager {
             }
             if (st.inhalerTicks == 0 && st.sprintTicks >= ASTHMA_SPRINT_LIMIT) {
                 st.sprintTicks = 0;
-                p.addEffect(new MobEffectInstance(MobEffects.BLINDNESS, 80, 0, false, false, false));
+                addModEffect(p, MobEffects.BLINDNESS, 80, 0);
                 p.displayClientMessage(
                         Component.translatable("msg.diseases.asthma_attack").withStyle(ChatFormatting.RED), true);
             }
@@ -848,7 +1045,7 @@ public final class DiseaseManager {
             if (p.tickCount % 20 == 0) {
                 st.feverHot = isNearHeatSource(p);
                 if (st.feverHot && st.elixirTicks == 0 && st.feverCoolTicks == 0) {
-                    p.addEffect(new MobEffectInstance(MobEffects.WEAKNESS, 60, 0, false, false, false));
+                    addModEffect(p, MobEffects.WEAKNESS, 60, 0);
                 }
             }
         } else {
@@ -880,11 +1077,14 @@ public final class DiseaseManager {
         if (st.has(Disease.NO_LEFT_HAND)) {
             ItemStack off = p.getOffhandItem();
             if (!off.isEmpty()) {
+                if (p.isUsingItem() && p.getUsedItemHand() == InteractionHand.OFF_HAND) {
+                    p.stopUsingItem();
+                }
                 ItemStack copy = off.copy();
                 p.setItemInHand(InteractionHand.OFF_HAND, ItemStack.EMPTY);
                 p.getInventory().add(copy);
                 if (!copy.isEmpty()) {
-                    p.drop(copy, false);
+                    p.drop(copy, false, true);
                 }
                 p.displayClientMessage(
                         Component.translatable("msg.diseases.no_left_hand").withStyle(ChatFormatting.RED), true);
@@ -895,7 +1095,7 @@ public final class DiseaseManager {
         if (st.has(Disease.NIGHT_BLINDNESS) && refresh) {
             int light = p.level().getMaxLocalRawBrightness(p.blockPosition());
             if (light < 7) {
-                p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 100, 0, false, false, false));
+                addModEffect(p, MobEffects.DARKNESS, 100, 0);
             }
         }
 
@@ -908,6 +1108,9 @@ public final class DiseaseManager {
 
         // Фобии и аллергия (темнота, а при долгом пребывании - урон)
         applyFears(p, st);
+        if (!p.isAlive() || st.remissionTicks > 0) {
+            return;
+        }
 
         // Гемофилия теперь срабатывает от реального физического урона (см. AFTER_DAMAGE), а не по таймеру.
 
@@ -936,7 +1139,7 @@ public final class DiseaseManager {
                 if (st.anemiaExertion >= ANEMIA_EXERTION_LIMIT) {
                     st.anemiaExertion = 0;
                     st.anemiaCooldown = ANEMIA_COOLDOWN;
-                    p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 80, 0, false, false, false));
+                    addModEffect(p, MobEffects.DARKNESS, 80, 0);
                     p.displayClientMessage(
                             Component.translatable("msg.diseases.anemia_darkness").withStyle(ChatFormatting.GRAY), true);
                 }
@@ -955,7 +1158,22 @@ public final class DiseaseManager {
                 || source.is(DamageTypes.MAGIC)
                 || source.is(DamageTypes.INDIRECT_MAGIC)
                 || source.is(DamageTypes.WITHER)
-                || source.is(DamageTypes.IN_WALL)) {
+                || source.is(DamageTypes.IN_WALL)
+                || source.is(DamageTypes.IN_FIRE)
+                || source.is(DamageTypes.ON_FIRE)
+                || source.is(DamageTypes.CAMPFIRE)
+                || source.is(DamageTypes.LAVA)
+                || source.is(DamageTypes.HOT_FLOOR)
+                || source.is(DamageTypes.LIGHTNING_BOLT)
+                || source.is(DamageTypes.DRAGON_BREATH)
+                || source.is(DamageTypes.SONIC_BOOM)
+                || source.is(DamageTypes.CRAMMING)
+                || source.is(DamageTypes.DRY_OUT)
+                || source.is(DamageTypes.OUTSIDE_BORDER)
+                || source.is(DamageTypes.FELL_OUT_OF_WORLD)
+                || source.is(DamageTypes.GENERIC)
+                || source.is(DamageTypes.GENERIC_KILL)
+                || source.is(DamageTypes.ENDER_PEARL)) {
             return false;
         }
         return !source.typeHolder().unwrapKey()
@@ -1046,18 +1264,21 @@ public final class DiseaseManager {
         }
         int before = st.bloodSugar;
         st.bloodSugar = clampSugar(before + delta);
+        int appliedDelta = st.bloodSugar - before;
         if (st.sugarTrendTicks > 0) {
             st.sugarTrendTicks--;
         }
         if (st.sugarTrendTicks == 0) {
-            if (delta > 0) {
+            if (appliedDelta > 0) {
                 st.sugarTrend = 1;
-                st.sugarTrendTicks = 3;
-            } else if (delta < 0) {
+                st.sugarTrendTicks = 2;
+            } else if (appliedDelta < 0) {
                 st.sugarTrend = -1;
-                st.sugarTrendTicks = 3;
-            } else {
+                st.sugarTrendTicks = 2;
+            } else if (delta == 0) {
                 st.sugarTrend = st.sugarDrift;
+            } else {
+                st.sugarTrend = 0;
             }
         }
         return delta;
@@ -1086,12 +1307,12 @@ public final class DiseaseManager {
         int sugar = st.bloodSugar;
         if (sugar < 55) {
             int amp = sugar < 40 ? 1 : 0;
-            p.addEffect(new MobEffectInstance(MobEffects.WEAKNESS, 60, amp, false, false, false));
-            p.addEffect(new MobEffectInstance(MobEffects.HUNGER, 60, 0, false, false, false));
+            addModEffect(p, MobEffects.WEAKNESS, 60, amp);
+            addModEffect(p, MobEffects.HUNGER, 60, 0);
             if (sugar < 40 && p.tickCount % 80 == 0) {
-                p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 40, 0, false, false, false));
+                addModEffect(p, MobEffects.DARKNESS, 40, 0);
             }
-            if (p.tickCount % 100 == 0) {
+            if (p.tickCount % 100 == 0 && !hasGlucometerServer(p)) {
                 p.displayClientMessage(
                         Component.translatable("msg.diseases.diabetes_hypo").withStyle(ChatFormatting.RED),
                         true);
@@ -1100,7 +1321,7 @@ public final class DiseaseManager {
                 p.hurtServer((ServerLevel) p.level(), diseaseSource(p, "diabetes_low"), DIABETES_CRIT_DAMAGE);
             }
         } else if (sugar < SUGAR_NORM_LOW) {
-            p.addEffect(new MobEffectInstance(MobEffects.WEAKNESS, 60, 0, false, false, false));
+            addModEffect(p, MobEffects.WEAKNESS, 60, 0);
             if (p.tickCount % 300 == 0) {
                 p.displayClientMessage(
                         Component.translatable("msg.diseases.diabetes_falling", String.valueOf(sugar))
@@ -1108,7 +1329,7 @@ public final class DiseaseManager {
                         true);
             }
         } else if (sugar > SUGAR_NORM_HIGH && sugar < 180) {
-            p.addEffect(new MobEffectInstance(MobEffects.HUNGER, 60, 0, false, false, false));
+            addModEffect(p, MobEffects.HUNGER, 60, 0);
             if (p.tickCount % 300 == 0) {
                 p.displayClientMessage(
                         Component.translatable("msg.diseases.diabetes_high")
@@ -1116,9 +1337,9 @@ public final class DiseaseManager {
                         true);
             }
         } else if (sugar >= 180) {
-            p.addEffect(new MobEffectInstance(MobEffects.NAUSEA, 100, 0, false, false, false));
-            p.addEffect(new MobEffectInstance(MobEffects.HUNGER, 60, 1, false, false, false));
-            if (p.tickCount % 100 == 0) {
+            addModEffect(p, MobEffects.NAUSEA, 100, 0);
+            addModEffect(p, MobEffects.HUNGER, 60, 1);
+            if (p.tickCount % 100 == 0 && !hasGlucometerServer(p)) {
                 p.displayClientMessage(
                         Component.translatable("msg.diseases.diabetes_hyper").withStyle(ChatFormatting.RED),
                         true);
@@ -1140,6 +1361,8 @@ public final class DiseaseManager {
             if (st.has(Disease.DIABETES)) {
                 st.bloodSugar = clampSugar((st.bloodSugar + NORMAL_SUGAR) / 2);
                 st.sugarTrend = 0;
+                st.sugarTrendTicks = 0;
+                clearDiabetesEffectsForSugar(p, st);
                 sync(p);
             }
             return;
@@ -1166,7 +1389,7 @@ public final class DiseaseManager {
             }
             return;
         }
-        if (!st.has(Disease.DIABETES)) {
+        if (!st.has(Disease.DIABETES) || st.remissionTicks > 0) {
             return;
         }
         int delta = foodSugarDelta(stack);
@@ -1181,7 +1404,7 @@ public final class DiseaseManager {
             return;
         }
         PlayerState st = state(p);
-        if (st.has(Disease.DIABETES)) {
+        if (st.has(Disease.DIABETES) && st.remissionTicks == 0) {
             adjustSugar(p, st, 32, "msg.diseases.cake_spike");
         }
     }
@@ -1196,17 +1419,7 @@ public final class DiseaseManager {
             st.sugarTrend = -1;
             st.sugarTrendTicks = 12;
         }
-        if (st.bloodSugar >= 40 && !st.has(Disease.NIGHT_BLINDNESS) && !st.has(Disease.ANEMIA)
-                && !st.has(Disease.AQUAPHOBIA) && !st.has(Disease.CLAUSTROPHOBIA)
-                && !st.has(Disease.ACROPHOBIA) && !st.has(Disease.HELIOPHOBIA)) {
-            removeIfHidden(p, MobEffects.DARKNESS);
-        }
-        if (st.bloodSugar >= SUGAR_NORM_LOW && st.bloodSugar < 180) {
-            removeIfHidden(p, MobEffects.WEAKNESS);
-            removeIfHidden(p, MobEffects.NAUSEA);
-        } else if (st.bloodSugar < 180) {
-            removeIfHidden(p, MobEffects.NAUSEA);
-        }
+        clearDiabetesEffectsForSugar(p, st);
         sync(p);
         if (optionalHintKey != null) {
             p.displayClientMessage(Component.translatable(optionalHintKey).withStyle(ChatFormatting.YELLOW), true);
@@ -1300,6 +1513,7 @@ public final class DiseaseManager {
             p.heal(2.0f);
         }
         if (hasBleed) {
+            st.bleedVisualTicks = 0;
             removeIfHidden(p, MobEffects.POISON);
         }
         st.bandageTicks = Math.max(st.bandageTicks, BANDAGE_DURATION);
@@ -1324,6 +1538,9 @@ public final class DiseaseManager {
         if (!st.has(Disease.NIGHT_BLINDNESS) && !st.has(Disease.ANEMIA)
                 && !(st.has(Disease.DIABETES) && st.bloodSugar < 40)) {
             removeIfHidden(p, MobEffects.DARKNESS);
+        }
+        if (!st.has(Disease.BLINDNESS) && (!st.has(Disease.ASTHMA) || st.inhalerTicks > 0)) {
+            removeIfHidden(p, MobEffects.BLINDNESS);
         }
         removeDiseaseEffects(p);
         ServerLevel lvl = (ServerLevel) p.level();
@@ -1401,6 +1618,9 @@ public final class DiseaseManager {
     public static void useHerbalElixir(ServerPlayer p) {
         PlayerState st = state(p);
         st.elixirTicks = Math.max(st.elixirTicks, ELIXIR_DURATION);
+        if (!st.has(Disease.DIABETES) || st.bloodSugar >= SUGAR_NORM_LOW) {
+            removeIfHidden(p, MobEffects.WEAKNESS);
+        }
         ServerLevel lvl = (ServerLevel) p.level();
         lvl.playSound(null, p.getX(), p.getY() + 1.0, p.getZ(),
                 Diseases.MEDICINE_USE_SOUND, SoundSource.PLAYERS, 0.85f, 0.92f);
@@ -1448,13 +1668,14 @@ public final class DiseaseManager {
     }
 
     private static boolean isPanicActive(ServerPlayer p, PlayerState st) {
-        if (p.isCreative() || p.isSpectator() || st.sedativeTicks > 0) {
+        if (p.isCreative() || p.isSpectator() || st.sedativeTicks > 0 || st.remissionTicks > 0) {
             return false;
         }
         boolean water = st.has(Disease.AQUAPHOBIA) && st.exposureWater >= PANIC_AFTER && p.isInWaterOrRain();
         boolean rainOnly = water && !p.isInWater();
         boolean tight = st.has(Disease.CLAUSTROPHOBIA) && st.exposureTight >= PANIC_AFTER && !p.isInWater() && cramped(p);
-        boolean height = st.has(Disease.ACROPHOBIA) && st.exposureHeight >= PANIC_AFTER && !p.getAbilities().flying && nearDrop(p);
+        boolean height = st.has(Disease.ACROPHOBIA) && st.exposureHeight >= PANIC_AFTER
+                && !p.getAbilities().flying && !p.isInWater() && !p.isFallFlying() && nearDrop(p);
         boolean sun = st.has(Disease.HELIOPHOBIA) && st.exposureSun >= PANIC_AFTER && inDirectSunlight(p);
         boolean flowers = st.has(Disease.ALLERGY) && st.allergyGuardTicks == 0
                 && st.exposureFlowers >= PANIC_AFTER && (nearFlowers(p) || holdsFlower(p));
@@ -1488,7 +1709,7 @@ public final class DiseaseManager {
         boolean water = st.has(Disease.AQUAPHOBIA) && p.isInWaterOrRain();
         boolean rainOnly = water && !p.isInWater();
         boolean tight = st.has(Disease.CLAUSTROPHOBIA) && !p.isInWater() && cramped(p);
-        boolean height = st.has(Disease.ACROPHOBIA) && !p.getAbilities().flying && nearDrop(p);
+        boolean height = st.has(Disease.ACROPHOBIA) && !p.getAbilities().flying && !p.isInWater() && !p.isFallFlying() && nearDrop(p);
         boolean flowers = st.has(Disease.ALLERGY) && st.allergyGuardTicks == 0 && (nearFlowers(p) || holdsFlower(p));
         boolean sun = st.has(Disease.HELIOPHOBIA) && inDirectSunlight(p);
 
@@ -1499,29 +1720,29 @@ public final class DiseaseManager {
         st.exposureSun = sun ? Math.min(st.exposureSun + 1, 30) : Math.max(0, st.exposureSun - 2);
 
         if (water) {
-            p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 80, 0, false, false, false));
+            addModEffect(p, MobEffects.DARKNESS, 80, 0);
             p.displayClientMessage(
                     Component.translatable(rainOnly ? "msg.diseases.fear_rain" : "msg.diseases.fear_water")
                             .withStyle(ChatFormatting.RED),
                     true);
         }
         if (tight) {
-            p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 80, 0, false, false, false));
+            addModEffect(p, MobEffects.DARKNESS, 80, 0);
             p.displayClientMessage(
                     Component.translatable("msg.diseases.fear_tight").withStyle(ChatFormatting.RED), true);
         }
         if (height) {
-            p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 80, 0, false, false, false));
+            addModEffect(p, MobEffects.DARKNESS, 80, 0);
             p.displayClientMessage(
                     Component.translatable("msg.diseases.fear_height").withStyle(ChatFormatting.RED), true);
         }
         if (flowers) {
-            p.addEffect(new MobEffectInstance(MobEffects.BLINDNESS, 60, 0, false, false, false));
+            addModEffect(p, MobEffects.BLINDNESS, 60, 0);
             p.displayClientMessage(
                     Component.translatable("msg.diseases.fear_flowers").withStyle(ChatFormatting.YELLOW), true);
         }
         if (sun) {
-            p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, 80, 0, false, false, false));
+            addModEffect(p, MobEffects.DARKNESS, 80, 0);
             p.displayClientMessage(
                     Component.translatable("msg.diseases.fear_sun").withStyle(ChatFormatting.RED), true);
         }
@@ -1589,6 +1810,9 @@ public final class DiseaseManager {
      */
     private static void tickBeeDisrespect(ServerPlayer p) {
         ServerLevel lvl = (ServerLevel) p.level();
+        if (lvl.getDifficulty() == Difficulty.PEACEFUL) {
+            return;
+        }
         List<Bee> bees = lvl.getEntitiesOfClass(Bee.class, p.getBoundingBox().inflate(BEE_RADIUS),
                 b -> b.isAlive() && !b.hasStung() && b.getTarget() != p);
         if (bees.isEmpty()) {
@@ -1648,7 +1872,7 @@ public final class DiseaseManager {
     private static List<Integer> collectArmlessIds(MinecraftServer server) {
         List<Integer> ids = new ArrayList<>();
         for (ServerPlayer q : server.getPlayerList().getPlayers()) {
-            if (!q.isCreative() && !q.isSpectator() && state(q).has(Disease.NO_LEFT_HAND)) {
+            if (!q.isCreative() && !q.isSpectator() && state(q).remissionTicks == 0 && state(q).has(Disease.NO_LEFT_HAND)) {
                 ids.add(q.getId());
             }
         }
@@ -1683,7 +1907,7 @@ public final class DiseaseManager {
     private static List<UUID> collectStutterIds(MinecraftServer server) {
         List<UUID> ids = new ArrayList<>();
         for (ServerPlayer q : server.getPlayerList().getPlayers()) {
-            if (!q.isCreative() && !q.isSpectator() && state(q).has(Disease.STUTTER)) {
+            if (!q.isCreative() && !q.isSpectator() && state(q).remissionTicks == 0 && state(q).has(Disease.STUTTER)) {
                 ids.add(q.getUUID());
             }
         }
@@ -1737,7 +1961,7 @@ public final class DiseaseManager {
         return false;
     }
 
-    /** Тесно ли игроку: от 4 твёрдых блоков вокруг ног/головы И низкий потолок над головой. */
+    /** Тесно ли игроку: от 5 твёрдых блоков вокруг ног/головы И низкий потолок над головой. */
     private static boolean cramped(ServerPlayer p) {
         BlockPos feet = p.blockPosition();
         int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
@@ -1751,12 +1975,18 @@ public final class DiseaseManager {
                 }
             }
         }
-        if (filled < 4) {
+        if (filled < 5) {
             return false;
         }
-        BlockPos ceiling = feet.above(2);
-        BlockState cs = p.level().getBlockState(ceiling);
-        return cs.blocksMotion() && !cs.getCollisionShape(p.level(), ceiling).isEmpty();
+        int maxCeil = state(p).has(Disease.GIGANTISM) ? 3 : 2;
+        for (int dy = 1; dy <= maxCeil; dy++) {
+            BlockPos ceiling = feet.above(dy);
+            BlockState cs = p.level().getBlockState(ceiling);
+            if (cs.blocksMotion() && !cs.getCollisionShape(p.level(), ceiling).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Заикание: к части слов добавляется повтор первой буквы. */
@@ -1841,8 +2071,11 @@ public final class DiseaseManager {
     }
 
     private static void tickOcd(MinecraftServer server, ServerPlayer p, PlayerState st) {
-        if (!st.has(Disease.OCD) || p.isCreative() || p.isSpectator()) {
-            st.task = null;
+        if (!st.has(Disease.OCD) || p.isCreative() || p.isSpectator() || st.remissionTicks > 0) {
+            if (st.task != null) {
+                st.task = null;
+                st.ocdCooldown = roll(OCD_MIN, OCD_MAX);
+            }
             return;
         }
 
@@ -1904,7 +2137,7 @@ public final class DiseaseManager {
     // ===== Команды =====
     /** Выдавать, снимать и очищать болезни может только оператор / хост с включёнными читами. */
     private static boolean isAdmin(CommandSourceStack source) {
-        return source.permissions().hasPermission(Permissions.COMMANDS_MODERATOR);
+        return source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER);
     }
 
     private static List<String> diseaseNames() {
@@ -1967,9 +2200,19 @@ public final class DiseaseManager {
             String head = stripQuotes(trimmed.substring(0, lastSpace).trim());
             String tail = trimmed.substring(lastSpace + 1).trim();
             if (findDisease(head) != null || (allowAll && isAllQuery(head))) {
-                ServerPlayer target = tail.equals("@s")
-                        ? ctx.getSource().getPlayerOrException()
-                        : findOnlinePlayer(ctx.getSource().getServer(), tail);
+                ServerPlayer target;
+                if (tail.equalsIgnoreCase("@s")) {
+                    target = ctx.getSource().getPlayerOrException();
+                } else if (tail.startsWith("@")) {
+                    Entity selected = new EntitySelectorParser(new StringReader(tail), true).parse().findSingleEntity(ctx.getSource());
+                    if (!(selected instanceof ServerPlayer sp)) {
+                        ctx.getSource().sendFailure(Component.translatable("cmd.diseases.player_not_found", tail));
+                        return null;
+                    }
+                    target = sp;
+                } else {
+                    target = findOnlinePlayer(ctx.getSource().getServer(), tail);
+                }
                 if (target == null) {
                     ctx.getSource().sendFailure(Component.translatable("cmd.diseases.player_not_found", tail));
                     return null;
@@ -2062,7 +2305,7 @@ public final class DiseaseManager {
         st.bloodSugar = clampSugar(value);
         st.sugarTrend = 0;
         st.sugarTrendTicks = 0;
-        removeDiseaseEffects(target);
+        clearDiabetesEffectsForSugar(target, st);
         sync(target);
         Component status = Component.translatable(sugarStatusKey(st.bloodSugar));
         if (isSelf(source, target)) {
@@ -2102,7 +2345,7 @@ public final class DiseaseManager {
                                         .suggests((ctx, builder) ->
                                                 SharedSuggestionProvider.suggest(diseaseNames(), builder))
                                         .executes(ctx -> {
-                                            Disease d = findDisease(StringArgumentType.getString(ctx, "name"));
+                                            Disease d = findDisease(stripQuotes(StringArgumentType.getString(ctx, "name")));
                                             if (d == null) {
                                                 ctx.getSource().sendFailure(
                                                         Component.translatable("cmd.diseases.unknown_disease"));
@@ -2234,7 +2477,8 @@ public final class DiseaseManager {
 
     private static boolean hasActiveMedicineTimers(PlayerState st) {
         return st.bandageTicks > 0 || st.sedativeTicks > 0 || st.allergyGuardTicks > 0
-                || st.inhalerTicks > 0 || st.splintTicks > 0 || st.elixirTicks > 0 || st.memoryTicks > 0;
+                || st.inhalerTicks > 0 || st.splintTicks > 0 || st.elixirTicks > 0
+                || st.memoryTicks > 0 || st.feverCoolTicks > 0 || st.remissionTicks > 0;
     }
 
     static JsonObject encodeMedicineTimers(PlayerState st) {
@@ -2246,18 +2490,24 @@ public final class DiseaseManager {
         if (st.splintTicks > 0) obj.addProperty("splint", st.splintTicks);
         if (st.elixirTicks > 0) obj.addProperty("elixir", st.elixirTicks);
         if (st.memoryTicks > 0) obj.addProperty("memory", st.memoryTicks);
+        if (st.feverCoolTicks > 0) obj.addProperty("feverCool", st.feverCoolTicks);
+        if (st.remissionTicks > 0) obj.addProperty("remission", st.remissionTicks);
         return obj;
     }
 
-    static void decodeMedicineTimers(PlayerState st, JsonObject obj) {
-        if (obj == null) return;
-        if (obj.has("bandage")) st.bandageTicks = Math.max(0, obj.get("bandage").getAsInt());
-        if (obj.has("sedative")) st.sedativeTicks = Math.max(0, obj.get("sedative").getAsInt());
-        if (obj.has("allergyGuard")) st.allergyGuardTicks = Math.max(0, obj.get("allergyGuard").getAsInt());
-        if (obj.has("inhaler")) st.inhalerTicks = Math.max(0, obj.get("inhaler").getAsInt());
-        if (obj.has("splint")) st.splintTicks = Math.max(0, obj.get("splint").getAsInt());
-        if (obj.has("elixir")) st.elixirTicks = Math.max(0, obj.get("elixir").getAsInt());
-        if (obj.has("memory")) st.memoryTicks = Math.max(0, obj.get("memory").getAsInt());
+    static boolean decodeMedicineTimers(PlayerState st, JsonObject obj) {
+        if (obj == null) return false;
+        boolean partial = false;
+        try { if (obj.has("bandage")) st.bandageTicks = Math.max(0, obj.get("bandage").getAsInt()); } catch (Exception ex) { partial = true; }
+        try { if (obj.has("sedative")) st.sedativeTicks = Math.max(0, obj.get("sedative").getAsInt()); } catch (Exception ex) { partial = true; }
+        try { if (obj.has("allergyGuard")) st.allergyGuardTicks = Math.max(0, obj.get("allergyGuard").getAsInt()); } catch (Exception ex) { partial = true; }
+        try { if (obj.has("inhaler")) st.inhalerTicks = Math.max(0, obj.get("inhaler").getAsInt()); } catch (Exception ex) { partial = true; }
+        try { if (obj.has("splint")) st.splintTicks = Math.max(0, obj.get("splint").getAsInt()); } catch (Exception ex) { partial = true; }
+        try { if (obj.has("elixir")) st.elixirTicks = Math.max(0, obj.get("elixir").getAsInt()); } catch (Exception ex) { partial = true; }
+        try { if (obj.has("memory")) st.memoryTicks = Math.max(0, obj.get("memory").getAsInt()); } catch (Exception ex) { partial = true; }
+        try { if (obj.has("feverCool")) st.feverCoolTicks = Math.max(0, obj.get("feverCool").getAsInt()); } catch (Exception ex) { partial = true; }
+        try { if (obj.has("remission")) st.remissionTicks = Math.max(0, obj.get("remission").getAsInt()); } catch (Exception ex) { partial = true; }
+        return partial;
     }
 
     enum LoadStatus {
@@ -2303,7 +2553,7 @@ public final class DiseaseManager {
             }
             JsonObject root = parsed.getAsJsonObject();
             if (root.has("sinceReset")) {
-                loadedSinceReset = Math.max(0, root.get("sinceReset").getAsInt());
+                loadedSinceReset = Math.min(RESET_TICKS, Math.max(0, root.get("sinceReset").getAsInt()));
             }
             if (root.has("nextIn")) {
                 loadedGlobalTimer = Math.max(20, root.get("nextIn").getAsInt());
@@ -2322,20 +2572,39 @@ public final class DiseaseManager {
             JsonObject timers = root.has("medicineTimers") ? root.getAsJsonObject("medicineTimers") : new JsonObject();
             for (Map.Entry<String, JsonElement> e : players.entrySet()) {
                 try {
+                    UUID uuid = UUID.fromString(e.getKey());
                     PlayerState st = new PlayerState();
                     for (JsonElement el : e.getValue().getAsJsonArray()) {
                         Disease d = Disease.byId(el.getAsString());
                         if (d != null) {
-                            st.diseases.add(d);
+                            if (isCompatible(st, d)) {
+                                st.diseases.add(d);
+                            } else {
+                                partialCorruption = true;
+                                Diseases.LOGGER.warn("Несовместимая болезнь пропущена в diseases.json: {} ({})", d.id, e.getKey());
+                            }
                         }
                     }
                     if (sugars.has(e.getKey())) {
-                        st.bloodSugar = clampSugar(sugars.get(e.getKey()).getAsInt());
+                        try {
+                            st.bloodSugar = clampSugar(sugars.get(e.getKey()).getAsInt());
+                        } catch (Exception ex) {
+                            partialCorruption = true;
+                            Diseases.LOGGER.warn("Битый сахар в diseases.json, сброшен к норме: {}", e.getKey());
+                        }
                     }
-                    if (timers.has(e.getKey()) && timers.get(e.getKey()).isJsonObject()) {
-                        decodeMedicineTimers(st, timers.getAsJsonObject(e.getKey()));
+                    if (timers.has(e.getKey())) {
+                        if (timers.get(e.getKey()).isJsonObject()) {
+                            if (decodeMedicineTimers(st, timers.getAsJsonObject(e.getKey()))) {
+                                partialCorruption = true;
+                                Diseases.LOGGER.warn("Битый таймер лекарства в diseases.json: {}", e.getKey());
+                            }
+                        } else {
+                            partialCorruption = true;
+                            Diseases.LOGGER.warn("Некорректный блок medicineTimers в diseases.json: {}", e.getKey());
+                        }
                     }
-                    loadedStates.put(UUID.fromString(e.getKey()), st);
+                    loadedStates.put(uuid, st);
                 } catch (Exception ex) {
                     partialCorruption = true;
                     Diseases.LOGGER.warn("Битая запись в diseases.json, пропущена: {}", e.getKey());
@@ -2402,12 +2671,21 @@ public final class DiseaseManager {
             if (!timers.isEmpty()) {
                 root.add("medicineTimers", timers);
             }
-            Path tmp = file.resolveSibling("diseases.json.tmp");
+            Path parent = file.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            Path tmp = file.resolveSibling(file.getFileName().toString() + ".tmp");
             Files.writeString(tmp, new Gson().toJson(root), StandardCharsets.UTF_8);
             try {
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException ex) {
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+                try {
+                    Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException ex) {
+                    Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } catch (Exception ex) {
+                Files.deleteIfExists(tmp);
+                throw ex;
             }
             return true;
         } catch (Exception ex) {

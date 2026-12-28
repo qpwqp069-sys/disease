@@ -65,8 +65,11 @@ public final class AmnesiaTracker {
         if (plain.startsWith("Targeted Fluid:")) {
             return prefix + "Targeted Fluid: ???, ???, ???";
         }
-        if (plain.startsWith("CH ") || plain.startsWith("SH ")) {
+        if (plain.startsWith("CH ")) {
             return prefix + "CH: ???";
+        }
+        if (plain.startsWith("SH ")) {
+            return prefix + "SH: ???";
         }
         return line;
     }

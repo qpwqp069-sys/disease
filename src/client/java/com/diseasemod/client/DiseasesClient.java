@@ -16,6 +16,7 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.client.particle.v1.ParticleFactoryRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.ChatFormatting;
@@ -37,6 +38,7 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -57,9 +59,11 @@ public class DiseasesClient implements ClientModInitializer {
     private static int hiccupCooldown = 400;
     private static int tickAge = 0;
     private static final int BANNER_TOTAL = 100; // баннер висит 5 секунд
+    private static final int SHOCK_BANNER_TOTAL = 40; // баннер шоковой ремиссии висит 2 секунды
     private static String bannerHeadKey = "hud.diseases.banner_title";
     private static String bannerTitleKey = "";
     private static int bannerTicks = 0;
+    private static int shockBannerTicks = 0;
     private static int paranoiaCooldown = 1500;
     private static int feverCooldown = 900;
     private static int feverTicks = 0;
@@ -80,9 +84,26 @@ public class DiseasesClient implements ClientModInitializer {
     private static volatile int elixirTicks = 0;
     private static volatile int memoryTicks = 0;
     private static volatile int feverCoolTicks = 0;
+    private static volatile int remissionTicks = 0;
+    private static boolean clientInColdBiome = false;
+    private static int coldBreathCooldown = 40;
+    private static volatile int heartPulseOffset = 0;
 
     private static boolean isEffectsEnabled(LocalPlayer player) {
-        return player != null && !player.isCreative() && !player.isSpectator();
+        return player != null && !player.isCreative() && !player.isSpectator() && remissionTicks <= 0;
+    }
+
+    public static int heartTremorY(int y) {
+        return y + heartPulseOffset;
+    }
+
+    static int heartPulseForTick(boolean active, float health, int age) {
+        if (!active || health <= 0f) {
+            return 0;
+        }
+        int period = health <= 6.0f ? 22 : 38;
+        int phase = Math.floorMod(age, period);
+        return (phase < 2 || (phase >= 5 && phase < 7)) ? -1 : 0;
     }
 
     public static boolean isDeaf() {
@@ -110,6 +131,9 @@ public class DiseasesClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        ParticleFactoryRegistry.getInstance().register(Diseases.BLOOD_DROP_PARTICLE, BloodDropParticle.Provider::new);
+        ParticleFactoryRegistry.getInstance().register(Diseases.COLD_BREATH_PARTICLE, ColdBreathParticle.Provider::new);
+
         ClientPlayNetworking.registerGlobalReceiver(DiseaseSyncPayload.ID, (payload, context) -> {
             List<Disease> out = new ArrayList<>();
             for (String id : payload.ids()) {
@@ -146,9 +170,21 @@ public class DiseasesClient implements ClientModInitializer {
             elixirTicks = payload.elixirTicks();
             memoryTicks = payload.memoryTicks();
             feverCoolTicks = payload.feverCoolTicks();
-            AmnesiaTracker.active = out.contains(Disease.AMNESIA) && memoryTicks <= 0;
-            if (!panicking) {
+            int prevRemission = remissionTicks;
+            remissionTicks = payload.remissionTicks();
+            if (synced) {
+                if (remissionTicks > 0 && remissionTicks > prevRemission) {
+                    shockBannerTicks = SHOCK_BANNER_TOTAL;
+                } else if (prevRemission > 0 && remissionTicks == 0) {
+                    shockBannerTicks = 0;
+                }
+            }
+            AmnesiaTracker.active = out.contains(Disease.AMNESIA) && memoryTicks <= 0 && remissionTicks <= 0;
+            if (!panicking || remissionTicks > 0) {
                 panicBeatTicks = 0;
+            }
+            if (remissionTicks > 0) {
+                heartPulseOffset = 0;
             }
             synced = true;
         });
@@ -171,6 +207,7 @@ public class DiseasesClient implements ClientModInitializer {
             StutterTracker.ids = java.util.Set.of();
             StutterTracker.currentSender = null;
             bannerTicks = 0;
+            shockBannerTicks = 0;
             bannerHeadKey = "hud.diseases.banner_title";
             bannerTitleKey = "";
             panicking = false;
@@ -186,6 +223,10 @@ public class DiseasesClient implements ClientModInitializer {
             elixirTicks = 0;
             memoryTicks = 0;
             feverCoolTicks = 0;
+            remissionTicks = 0;
+            clientInColdBiome = false;
+            coldBreathCooldown = 40;
+            heartPulseOffset = 0;
             seizureTicks = 0;
             sleepTicks = 0;
             feverTicks = 0;
@@ -292,18 +333,47 @@ public class DiseasesClient implements ClientModInitializer {
         boolean effectsEnabled = isEffectsEnabled(player);
         AlexiaScrambler.suspended = !effectsEnabled;
         updateDeafness(mc);
-        if (bannerTicks > 0) {
+        if (shockBannerTicks > 0 && !mc.isPaused()) {
+            shockBannerTicks--;
+        } else if (bannerTicks > 0 && !mc.isPaused()) {
             bannerTicks--;
         }
         if (panicPulse > 0) {
             panicPulse--;
         }
+        if (player != null && !player.isSpectator() && !mc.isPaused()
+                && (mc.screen == null || mc.screen instanceof ChatScreen)) {
+            ClientLevel level = mc.level;
+            if (level != null) {
+                if (player.tickCount % 20 == 0) {
+                    BlockPos pos = player.blockPosition();
+                    clientInColdBiome = level.dimensionType().hasSkyLight()
+                            && level.getBrightness(LightLayer.SKY, pos.above()) >= 8
+                            && level.getBiome(pos).value().coldEnoughToSnow(pos, level.getSeaLevel());
+                }
+                if (clientInColdBiome && !player.isUnderWater() && !player.isInLava()) {
+                    if (--coldBreathCooldown <= 0) {
+                        coldBreathCooldown = 55 + RNG.nextInt(30);
+                        Vec3 look = player.getLookAngle();
+                        double bx = player.getX() + look.x * 0.48;
+                        double by = player.getEyeY() - 0.22 + look.y * 0.48;
+                        double bz = player.getZ() + look.z * 0.48;
+                        level.addParticle(Diseases.COLD_BREATH_PARTICLE, bx, by, bz,
+                                look.x * 0.015, 0.008, look.z * 0.015);
+                    }
+                }
+            }
+        }
         if (!effectsEnabled) {
             seizureTicks = 0;
             sleepTicks = 0;
             feverTicks = 0;
+            clientFeverHot = false;
+            lastVertigoYaw = Float.NaN;
+            vertigoTurnBoost = 0f;
             panicBeatTicks = 0;
             panicPulse = 0;
+            heartPulseOffset = 0;
             return;
         }
         List<Disease> list = diseases;
@@ -311,9 +381,16 @@ public class DiseasesClient implements ClientModInitializer {
             seizureTicks = 0;
             sleepTicks = 0;
             feverTicks = 0;
+            clientFeverHot = false;
+            lastVertigoYaw = Float.NaN;
+            vertigoTurnBoost = 0f;
+            panicBeatTicks = 0;
+            panicPulse = 0;
+            heartPulseOffset = 0;
             return;
         }
         if (mc.isPaused() || (mc.screen != null && !(mc.screen instanceof ChatScreen))) {
+            heartPulseOffset = 0;
             return;
         }
 
@@ -471,6 +548,18 @@ public class DiseasesClient implements ClientModInitializer {
             clientFeverHot = false;
         }
 
+        // Порок сердца: лёгкий тремор сердечек в такт пульсу и тихий стук при низком здоровье
+        boolean hasHeartDisease = list.contains(Disease.HEART_DISEASE);
+        heartPulseOffset = heartPulseForTick(hasHeartDisease, player.getHealth(), tickAge);
+        if (hasHeartDisease && player.getHealth() > 0f && player.getHealth() <= 6.0f && !panicking && tickAge % 22 == 0) {
+            ClientLevel lvl = mc.level;
+            if (lvl != null) {
+                lvl.playLocalSound(player.getX(), player.getY(), player.getZ(),
+                        Diseases.HEARTBEAT_SOUND, SoundSource.PLAYERS,
+                        0.4f, 0.9f + RNG.nextFloat() * 0.1f, false);
+            }
+        }
+
         // Паническая атака: быстрое сердцебиение, пульсация краёв экрана и лёгкая дрожь в такт ударам
         if (panicking) {
             if (panicBeatTicks <= 0) {
@@ -553,7 +642,126 @@ public class DiseasesClient implements ClientModInitializer {
             graphics.pose().popMatrix();
         }
 
-        drawBanner(graphics, mc.font);
+        if (shockBannerTicks > 0) {
+            drawShockRemissionBanner(graphics, mc.font);
+        } else {
+            drawBanner(graphics, mc.font);
+        }
+    }
+
+    /** Пиксельная ломаная линия шагами по 2 px (для молний баннера шоковой ремиссии). */
+    private static void drawPixelLine(GuiGraphics g, int x0, int y0, int x1, int y1, int color, int size) {
+        int dx = x1 - x0;
+        int dy = y1 - y0;
+        int steps = Math.max(1, Math.max(Math.abs(dx), Math.abs(dy)) / Math.max(1, size));
+        for (int i = 0; i <= steps; i++) {
+            float t = i / (float) steps;
+            int px = x0 + Math.round(dx * t);
+            int py = y0 + Math.round(dy * t);
+            g.fill(px, py, px + size, py + size, color);
+        }
+    }
+
+    // Баннер "Шоковая ремиссия" (2 секунды): тёмно-красная рамка и жёлтые пиксельные молнии, которые рассеиваются
+    private static void drawShockRemissionBanner(GuiGraphics graphics, Font font) {
+        if (shockBannerTicks <= 0) {
+            return;
+        }
+        int elapsed = SHOCK_BANNER_TOTAL - shockBannerTicks;
+        float progress = elapsed / (float) SHOCK_BANNER_TOTAL; // 0 -> 1
+        float panelAlpha = shockBannerTicks < 10 ? shockBannerTicks / 10f : Math.min(1f, (elapsed + 2) / 5f);
+        float boltAlpha = progress < 0.15f ? 1f : Math.max(0f, 1f - (progress - 0.15f) / 0.82f);
+        int pa = Mth.clamp((int) (panelAlpha * 255), 0, 255);
+        int ba = Mth.clamp((int) (boltAlpha * 255), 0, 255);
+        if (pa < 8 && ba < 8) {
+            return;
+        }
+
+        String title = I18n.get("hud.diseases.banner_shock_remission");
+        int w = Math.max(132, font.width(title) + 34);
+        int h = 34;
+        int cx = graphics.guiWidth() / 2;
+        int x1 = cx - w / 2;
+        int y1 = 52;
+        int x2 = x1 + w;
+        int y2 = y1 + h;
+
+        // Ветвящиеся пиксельные молнии (6 пучков вокруг рамки + искры), рассеиваются к концу 2 секунд
+        if (ba >= 8) {
+            int frame = elapsed / 3;
+            Random boltRng = new Random(0x5A17_162L + frame * 7919L);
+            int spread = (int) (progress * progress * 14f);
+            int boltColor = (ba << 24) | 0xFFE629;
+            int coreColor = (Mth.clamp((int) (ba * (elapsed < 7 ? 1f : 0.72f)), 0, 255) << 24) | 0xFFFFEE;
+            int sparkColor = (Mth.clamp((int) (ba * 0.85f), 0, 255) << 24) | 0xFFC814;
+
+            // Якоря: верхний левый угол, верх, право, нижний правый угол, низ, нижний левый угол
+            int[][] anchors = {
+                    {x1, y1 + 1, -1, -1},
+                    {cx + 6, y1, 0, -1},
+                    {x2, y1 + 10, 1, 0},
+                    {x2, y2 - 2, 1, 1},
+                    {cx - 12, y2, 0, 1},
+                    {x1, y2 - 6, -1, 1}
+            };
+            for (int[] an : anchors) {
+                int ax = an[0] + an[2] * spread;
+                int ay = an[1] + an[3] * spread;
+                int dirX = an[2];
+                int dirY = an[3];
+                int curX = ax;
+                int curY = ay;
+                int segs = 3;
+                for (int seg = 0; seg < segs; seg++) {
+                    // В конце анимации часть крайних сегментов «распадается»
+                    if (progress > 0.62f && seg == segs - 1 && (frame + seg) % 2 == 0) {
+                        break;
+                    }
+                    int stepX = dirX * (10 + boltRng.nextInt(12)) + (dirX == 0 ? boltRng.nextInt(19) - 9 : boltRng.nextInt(9) - 4);
+                    int stepY = dirY * (8 + boltRng.nextInt(10)) + (dirY == 0 ? boltRng.nextInt(17) - 8 : boltRng.nextInt(7) - 3);
+                    int nextX = curX + stepX;
+                    int nextY = curY + stepY;
+                    drawPixelLine(graphics, curX, curY, nextX, nextY, boltColor, 2);
+                    if (elapsed < 18) {
+                        drawPixelLine(graphics, curX, curY, nextX, nextY, coreColor, 1);
+                    }
+                    // Небольшое ответвление от узла молнии
+                    if (seg == 1 || (seg == 0 && boltRng.nextBoolean())) {
+                        int fx = nextX + (boltRng.nextInt(25) - 12) + dirX * 8;
+                        int fy = nextY + (boltRng.nextInt(21) - 10) + dirY * 6;
+                        drawPixelLine(graphics, nextX, nextY, fx, fy, sparkColor, 1);
+                    }
+                    curX = nextX;
+                    curY = nextY;
+                }
+                // 2–3 жёлтые искры вокруг каждой молнии, разлетаются при рассеивании
+                for (int k = 0; k < 3; k++) {
+                    int sx = ax + dirX * (12 + boltRng.nextInt(24) + spread) + (boltRng.nextInt(29) - 14);
+                    int sy = ay + dirY * (10 + boltRng.nextInt(18) + spread) + (boltRng.nextInt(23) - 11);
+                    graphics.fill(sx, sy, sx + 2, sy + 2, sparkColor);
+                }
+            }
+        }
+
+        if (pa >= 8) {
+            int bg = ((pa * 195 / 255) << 24) | 0x141010;
+            int border = (pa << 24) | 0x8F1A1A;
+            int innerGlow = (Mth.clamp((int) (pa * (elapsed < 6 ? 180 : 60) / 255f), 0, 255) << 24) | 0xFFE044;
+            graphics.fill(x1, y1, x2, y2, bg);
+            graphics.fill(x1 + 1, y1 + 1, x2 - 1, y1 + 2, innerGlow);
+            graphics.fill(x1 + 1, y2 - 2, x2 - 1, y2 - 1, innerGlow);
+            graphics.fill(x1, y1, x2, y1 + 1, border);
+            graphics.fill(x1, y2 - 1, x2, y2, border);
+            graphics.fill(x1, y1, x1 + 1, y2, border);
+            graphics.fill(x2 - 1, y1, x2, y2, border);
+            int textColor = (pa << 24) | (elapsed < 6 ? 0xFFF3A1 : 0xFFE555);
+            AlexiaScrambler.exempt = true;
+            try {
+                graphics.drawString(font, title, cx - font.width(title) / 2, y1 + (h - 8) / 2, textColor, true);
+            } finally {
+                AlexiaScrambler.exempt = false;
+            }
+        }
     }
 
     // Эксперимент: баннер "Новая болезнь" сверху по центру, плавно появляется и гаснет
@@ -629,17 +837,52 @@ public class DiseasesClient implements ClientModInitializer {
 
     private static void drawHud(GuiGraphics graphics, Minecraft mc, Font font, float s) {
         List<Disease> list = diseases;
-        int virtualW = (int) (graphics.guiWidth() / s);
-        int virtualH = (int) ((graphics.guiHeight() - 60) / s);
+        int virtualW = Math.max(120, (int) (graphics.guiWidth() / s));
+        int virtualH = Math.max(60, (int) ((graphics.guiHeight() - 60) / s));
+
+        // ----- Справа сверху: считаем заранее, чтобы левая панель на маленьких экранах не залезала на таймеры -----
+        int effectBottom = 0;
+        if (mc.player != null) {
+            for (MobEffectInstance inst : mc.player.getActiveEffects()) {
+                if (inst.showIcon()) {
+                    int rowBottom = inst.getEffect().value().isBeneficial() ? 28 : 54;
+                    effectBottom = Math.max(effectBottom, rowBottom);
+                }
+            }
+        }
+        if (mc.isDemo()) {
+            effectBottom = effectBottom > 0 ? effectBottom + 15 : 20;
+        }
+        int ry1 = Math.max(4, (int) Math.ceil(effectBottom / s));
+        String next = ticksToNext < 0
+                ? I18n.get("hud.diseases.next_all")
+                : I18n.get("hud.diseases.next_in", formatTime(ticksToNext));
+        String reset = I18n.get("hud.diseases.reset_in",
+                String.format(Locale.ROOT, "%.1f", ticksToReset / 24000.0));
+        String remissionLine = remissionTicks > 0
+                ? I18n.get("hud.diseases.timer.remission", formatTime(remissionTicks))
+                : null;
+        int rw = Math.max(font.width(next), font.width(reset));
+        if (remissionLine != null) {
+            rw = Math.max(rw, font.width(remissionLine));
+        }
+        rw += 12;
+        int rx2 = virtualW - 4;
+        int rx1 = rx2 - rw;
 
         // ----- Слева сверху: панель со списком болезней (колонками, если не влезает) -----
         record StatusLine(String text, int color) {}
         List<StatusLine> extraLines = new ArrayList<>();
         if (list.contains(Disease.DIABETES)) {
-            int col = (bloodSugar >= DiseaseManager.SUGAR_NORM_LOW && bloodSugar <= DiseaseManager.SUGAR_NORM_HIGH)
+            boolean hasMeter = hasGlucometer(mc.player);
+            boolean alarmBlink = isEffectsEnabled(mc.player) && hasMeter
+                    && (bloodSugar < 55 || bloodSugar >= 180) && (tickAge / 8) % 2 == 0;
+            int col = alarmBlink
+                    ? 0xFFFFAA33
+                    : ((bloodSugar >= DiseaseManager.SUGAR_NORM_LOW && bloodSugar <= DiseaseManager.SUGAR_NORM_HIGH)
                     ? 0xFF55FF55
-                    : (bloodSugar >= 55 && bloodSugar < 180 ? 0xFFFFFF55 : 0xFFFF5555);
-            if (hasGlucometer(mc.player)) {
+                    : (bloodSugar >= 55 && bloodSugar < 180 ? 0xFFFFFF55 : 0xFFFF5555));
+            if (hasMeter) {
                 String arrow = sugarTrend > 0 ? "↑" : (sugarTrend < 0 ? "↓" : "→");
                 extraLines.add(new StatusLine(
                         I18n.get("hud.diseases.sugar_exact", String.valueOf(bloodSugar), arrow), col));
@@ -699,56 +942,75 @@ public class DiseasesClient implements ClientModInitializer {
 
         int x1 = 4;
         int y1 = 4;
-        int x2 = x1 + 6 + contentW + 6;
+        int panelW = 6 + contentW + 6;
         int baseY2 = rows > 0 ? y1 + 20 + rows * rowH + 3 : y1 + 19;
         int y2 = baseY2 + extraH;
-        panel(graphics, x1, y1, x2, y2);
-        graphics.drawString(font, header, x1 + 6, y1 + 5, 0xFFFFFF55, true);
-
-        for (int i = 0; i < list.size(); i++) {
-            int col = i / maxRows;
-            int row = i % maxRows;
-            int x = x1 + 6 + col * colW;
-            int y = y1 + 20 + row * rowH;
-            graphics.fill(x, y + 2, x + 3, y + 7, 0xFFFF5555);
-            graphics.drawString(font, localizedTitles.get(i), x + 7, y, 0xFFFF7777, true);
-        }
-
-        if (!extraLines.isEmpty()) {
-            int sy = baseY2 + 1;
-            graphics.fill(x1 + 5, sy, x2 - 5, sy + 1, 0xFF4A2525);
-            sy += 3;
-            for (StatusLine sl : extraLines) {
-                graphics.drawString(font, sl.text(), x1 + 6, sy, sl.color(), true);
-                sy += rowH;
+        if (cols > 0 && x1 + panelW > rx1 - 6 && rx1 > 80) {
+            float fit = Mth.clamp((rx1 - 10f) / (float) panelW, 0.55f, 1.0f);
+            graphics.pose().pushMatrix();
+            graphics.pose().scale(fit, fit);
+            try {
+                panel(graphics, x1, y1, x1 + panelW, y2);
+                graphics.drawString(font, header, x1 + 6, y1 + 5, 0xFFFFFF55, true);
+                for (int i = 0; i < list.size(); i++) {
+                    int col = i / maxRows;
+                    int row = i % maxRows;
+                    int x = x1 + 6 + col * colW;
+                    int y = y1 + 20 + row * rowH;
+                    boolean pulseRow = list.get(i) == Disease.HEART_DISEASE && heartPulseOffset < 0;
+                    graphics.fill(x, y + 2 + (pulseRow ? -1 : 0), x + 3 + (pulseRow ? 1 : 0), y + 7,
+                            pulseRow ? 0xFFFF3333 : 0xFFFF5555);
+                    graphics.drawString(font, localizedTitles.get(i), x + 7, y,
+                            pulseRow ? 0xFFFFAAAA : 0xFFFF7777, true);
+                }
+                if (!extraLines.isEmpty()) {
+                    int sy = baseY2 + 1;
+                    graphics.fill(x1 + 5, sy, x1 + panelW - 5, sy + 1, 0xFF4A2525);
+                    sy += 3;
+                    for (StatusLine sl : extraLines) {
+                        graphics.drawString(font, sl.text(), x1 + 6, sy, sl.color(), true);
+                        sy += rowH;
+                    }
+                }
+            } finally {
+                graphics.pose().popMatrix();
             }
-        }
+        } else {
+            int x2 = x1 + panelW;
+            panel(graphics, x1, y1, x2, y2);
+            graphics.drawString(font, header, x1 + 6, y1 + 5, 0xFFFFFF55, true);
 
-        // ----- Справа сверху: панель с таймерами (сдвигается ниже, если активны иконки эффектов) -----
-        int effectBottom = 0;
-        if (mc.player != null) {
-            for (MobEffectInstance inst : mc.player.getActiveEffects()) {
-                if (inst.showIcon()) {
-                    int rowBottom = inst.getEffect().value().isBeneficial() ? 28 : 54;
-                    effectBottom = Math.max(effectBottom, rowBottom);
+            for (int i = 0; i < list.size(); i++) {
+                int col = i / maxRows;
+                int row = i % maxRows;
+                int x = x1 + 6 + col * colW;
+                int y = y1 + 20 + row * rowH;
+                boolean pulseRow = list.get(i) == Disease.HEART_DISEASE && heartPulseOffset < 0;
+                graphics.fill(x, y + 2 + (pulseRow ? -1 : 0), x + 3 + (pulseRow ? 1 : 0), y + 7,
+                        pulseRow ? 0xFFFF3333 : 0xFFFF5555);
+                graphics.drawString(font, localizedTitles.get(i), x + 7, y,
+                        pulseRow ? 0xFFFFAAAA : 0xFFFF7777, true);
+            }
+
+            if (!extraLines.isEmpty()) {
+                int sy = baseY2 + 1;
+                graphics.fill(x1 + 5, sy, x2 - 5, sy + 1, 0xFF4A2525);
+                sy += 3;
+                for (StatusLine sl : extraLines) {
+                    graphics.drawString(font, sl.text(), x1 + 6, sy, sl.color(), true);
+                    sy += rowH;
                 }
             }
-            if (effectBottom > 0 && mc.isDemo()) {
-                effectBottom += 15;
-            }
         }
-        int ry1 = Math.max(4, (int) Math.ceil(effectBottom / s));
-        String next = ticksToNext < 0
-                ? I18n.get("hud.diseases.next_all")
-                : I18n.get("hud.diseases.next_in", formatTime(ticksToNext));
-        String reset = I18n.get("hud.diseases.reset_in",
-                String.format(Locale.ROOT, "%.1f", ticksToReset / 24000.0));
-        int rw = Math.max(font.width(next), font.width(reset)) + 12;
-        int rx2 = virtualW - 4;
-        int rx1 = rx2 - rw;
-        panel(graphics, rx1, ry1, rx2, ry1 + 32);
+
+        // ----- Справа сверху: панель с таймерами (сдвигается ниже, если активны иконки эффектов или демо-таймер) -----
+        int rh = remissionLine != null ? 44 : 32;
+        panel(graphics, rx1, ry1, rx2, ry1 + rh);
         graphics.drawString(font, next, rx1 + 6, ry1 + 5, 0xFFFFAA00, true);
         graphics.drawString(font, reset, rx1 + 6, ry1 + 18, 0xFFAAAAAA, true);
+        if (remissionLine != null) {
+            graphics.drawString(font, remissionLine, rx1 + 6, ry1 + 30, 0xFFFFD755, true);
+        }
     }
 
     private static boolean hasGlucometer(LocalPlayer player) {
@@ -756,6 +1018,9 @@ public class DiseasesClient implements ClientModInitializer {
             return false;
         }
         if (player.getOffhandItem().is(ModItems.GLUCOMETER)) {
+            return true;
+        }
+        if (player.containerMenu != null && player.containerMenu.getCarried().is(ModItems.GLUCOMETER)) {
             return true;
         }
         var inv = player.getInventory();

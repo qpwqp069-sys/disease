@@ -27,6 +27,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import com.diseasemod.client.DiseasesClient;
+import io.netty.buffer.Unpooled;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.network.RegistryFriendlyByteBuf;
 import org.junit.jupiter.api.io.TempDir;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.ClickEvent;
@@ -39,6 +42,7 @@ import net.minecraft.network.chat.contents.TranslatableContents;
 import org.junit.jupiter.api.Test;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class ModLogicTest {
@@ -194,6 +198,15 @@ public class ModLogicTest {
                 Component.translatable("chat.type.emote", senderComp, Component.literal("waves loudly at everyone")));
         assertTrue(emoteResult.getContents() instanceof TranslatableContents);
 
+        // Non-translatable message with siblings and no prefix must still stutter while keeping style
+        Style gold = Style.EMPTY.withColor(ChatFormatting.GOLD);
+        MutableComponent noPrefixSiblings = Component.literal("Long message without prefix ")
+                .append(Component.literal("keeps styling and still stutters").withStyle(gold));
+        Component noPrefixOut = StutterTracker.processComponent(noPrefixSiblings);
+        assertEquals(1, noPrefixOut.getSiblings().size());
+        assertEquals(TextColor.fromLegacyFormat(ChatFormatting.GOLD), noPrefixOut.getSiblings().get(0).getStyle().getColor());
+        assertTrue(noPrefixOut.getString().length() >= noPrefixSiblings.getString().length());
+
         // Death message must NEVER be stuttered even if sender is stuttering
         Component deathMsg = Component.translatable("death.attack.player", senderComp, Component.literal("ZombieKiller"));
         Component deathResult = StutterTracker.processComponent(deathMsg);
@@ -280,6 +293,7 @@ public class ModLogicTest {
         ctor.setAccessible(true);
 
         Object stateEmpty = ctor.newInstance();
+        Object stateTimerOnly = ctor.newInstance();
         Object stateWithDisease = ctor.newInstance();
 
         Field diseasesField = playerStateClass.getDeclaredField("diseases");
@@ -288,29 +302,33 @@ public class ModLogicTest {
         java.util.Set<Disease> diseasesSet = (java.util.Set<Disease>) diseasesField.get(stateWithDisease);
         diseasesSet.add(Disease.MUTENESS);
 
+        Field feverCoolField = playerStateClass.getDeclaredField("feverCoolTicks");
+        feverCoolField.setAccessible(true);
+        feverCoolField.setInt(stateTimerOnly, 240);
+
         UUID emptyId = UUID.randomUUID();
+        UUID timerOnlyId = UUID.randomUUID();
         UUID nonEmptyId = UUID.randomUUID();
 
-        states.put(emptyId, stateEmpty);
-        states.put(nonEmptyId, stateWithDisease);
+        Path tempFile = Files.createTempFile("diseases-cleanup-", ".json");
+        try {
+            DiseaseManager.loadFromFile(tempFile.resolveSibling("missing-for-cleanup.json"));
+            states.put(emptyId, stateEmpty);
+            states.put(timerOnlyId, stateTimerOnly);
+            states.put(nonEmptyId, stateWithDisease);
 
-        assertTrue(states.containsKey(emptyId), "Before cleanup: contains empty");
-        assertTrue(states.containsKey(nonEmptyId), "Before cleanup: contains non-empty");
-
-        // Execute cleanup line:
-        states.values().removeIf(st -> {
-            try {
-                java.util.Set<?> d = (java.util.Set<?>) diseasesField.get(st);
-                return d.isEmpty();
-            } catch (Exception e) {
-                return false;
-            }
-        });
-
-        assertFalse(states.containsKey(emptyId), "After cleanup: empty state must be removed");
-        assertTrue(states.containsKey(nonEmptyId), "After cleanup: non-empty state must be preserved");
-
-        states.remove(nonEmptyId);
+            assertTrue(DiseaseManager.saveToFile(tempFile), "saveToFile must succeed");
+            assertFalse(states.containsKey(emptyId), "After saveToFile: empty state must be removed");
+            assertTrue(states.containsKey(timerOnlyId), "After saveToFile: active medicine timer state must be preserved");
+            assertTrue(states.containsKey(nonEmptyId), "After saveToFile: non-empty state must be preserved");
+            String saved = Files.readString(tempFile, StandardCharsets.UTF_8);
+            assertTrue(saved.contains("\"feverCool\":240"), "Saved file must persist feverCool timer");
+        } finally {
+            states.remove(emptyId);
+            states.remove(timerOnlyId);
+            states.remove(nonEmptyId);
+            Files.deleteIfExists(tempFile);
+        }
     }
 
     @Test
@@ -369,31 +387,51 @@ public class ModLogicTest {
         assertNotNull(Class.forName("com.diseasemod.client.mixin.ChatListenerMixin"),
                 "ChatListenerMixin class must be loadable");
 
-        // Verify mixin JSON files
-        String mainMixins = new String(ModLogicTest.class.getResourceAsStream("/diseases.mixins.json").readAllBytes());
-        assertTrue(mainMixins.contains("EnchantedAppleCureMixin"), "diseases.mixins.json must contain EnchantedAppleCureMixin");
-        assertTrue(mainMixins.contains("CakeSugarMixin"), "diseases.mixins.json must contain CakeSugarMixin");
-        assertNotNull(Class.forName("com.diseasemod.mixin.CakeSugarMixin"), "CakeSugarMixin must be loadable");
+        // Verify mixin JSON files and check ALL 5 main + 11 client mixins for non-private static methods
+        String mainMixins = new String(ModLogicTest.class.getResourceAsStream("/diseases.mixins.json").readAllBytes(), StandardCharsets.UTF_8);
+        String[] mainMixinNames = {
+                "EnchantedAppleCureMixin",
+                "CakeSugarMixin",
+                "MuteMsgCommandMixin",
+                "MuteTeamMsgCommandMixin",
+                "TotemRemissionMixin"
+        };
+        for (String m : mainMixinNames) {
+            assertTrue(mainMixins.contains(m), "diseases.mixins.json must contain " + m);
+            Class<?> cls = Class.forName("com.diseasemod.mixin." + m);
+            for (Method method : cls.getDeclaredMethods()) {
+                int mod = method.getModifiers();
+                if (Modifier.isStatic(mod) && !Modifier.isPrivate(mod)) {
+                    fail("Main mixin " + m + " has non-private static method: " + method.getName());
+                }
+            }
+        }
 
-        String clientMixins = new String(ModLogicTest.class.getResourceAsStream("/diseases.client.mixins.json").readAllBytes());
-        assertTrue(clientMixins.contains("ChatComponentMixin"), "diseases.client.mixins.json must contain ChatComponentMixin");
-        assertTrue(clientMixins.contains("ChatListenerMixin"), "diseases.client.mixins.json must contain ChatListenerMixin");
-        String[] amnesiaMixins = {
+        String clientMixins = new String(ModLogicTest.class.getResourceAsStream("/diseases.client.mixins.json").readAllBytes(), StandardCharsets.UTF_8);
+        String[] clientMixinNames = {
+                "FontMixin",
+                "PlayerModelMixin",
+                "SoundEngineMixin",
+                "ArmorLayerMixin",
+                "ChatComponentMixin",
+                "ChatListenerMixin",
                 "DebugScreenOverlayMixin",
                 "CompassAngleStateMixin",
                 "MapRendererMixin",
-                "ClientWaypointManagerMixin"
+                "ClientWaypointManagerMixin",
+                "HeartTremorMixin"
         };
-        for (String m : amnesiaMixins) {
+        for (String m : clientMixinNames) {
             assertTrue(clientMixins.contains(m), "diseases.client.mixins.json must contain " + m);
             Class<?> cls = Class.forName("com.diseasemod.client.mixin." + m);
             for (Method method : cls.getDeclaredMethods()) {
                 int mod = method.getModifiers();
                 if (Modifier.isStatic(mod) && !Modifier.isPrivate(mod)) {
-                    fail("Mixin " + m + " has non-private static method: " + method.getName());
+                    fail("Client mixin " + m + " has non-private static method: " + method.getName());
                 }
             }
         }
+        assertNotNull(StutterTracker.stutter("test text"));
     }
 
     @Test
@@ -412,7 +450,8 @@ public class ModLogicTest {
                 "Biome: minecraft:plains",
                 "\u00A7nTargeted Block: 123, 63, -788",
                 "\u00A7nTargeted Fluid: 120, 62, -790",
-                "CH S: 64 M: 64"
+                "CH S: 64 M: 64",
+                "SH S: 64 M: 64"
         );
         List<String> masked = AmnesiaTracker.filterDebugLines(input);
         assertEquals("Minecraft 1.21.11", masked.get(0));
@@ -425,6 +464,7 @@ public class ModLogicTest {
         assertEquals("\u00A7nTargeted Block: ???, ???, ???", masked.get(7));
         assertEquals("\u00A7nTargeted Fluid: ???, ???, ???", masked.get(8));
         assertEquals("CH: ???", masked.get(9));
+        assertEquals("SH: ???", masked.get(10));
     }
 
     @Test
@@ -451,7 +491,7 @@ public class ModLogicTest {
 
         DiseaseSyncPayload payload = new DiseaseSyncPayload(
                 List.of("diabetes", "amnesia"), 1200, 90000, false,
-                135, 1, 3000, 1800, 5000, 4000, 3600, 2400, 1200, 600);
+                135, 1, 3000, 1800, 5000, 4000, 3600, 2400, 1200, 600, 550);
         assertEquals(135, payload.bloodSugar());
         assertEquals(1, payload.sugarTrend());
         assertEquals(3000, payload.bandageTicks());
@@ -462,7 +502,30 @@ public class ModLogicTest {
         assertEquals(2400, payload.elixirTicks());
         assertEquals(1200, payload.memoryTicks());
         assertEquals(600, payload.feverCoolTicks());
+        assertEquals(550, payload.remissionTicks());
         assertNotNull(DiseaseSyncPayload.CODEC);
+
+        // ByteBuf round-trip tests for all 3 S2C payloads
+        RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        DiseaseSyncPayload.CODEC.encode(buf, payload);
+        DiseaseSyncPayload decodedDisease = DiseaseSyncPayload.CODEC.decode(buf);
+        assertEquals(payload, decodedDisease, "DiseaseSyncPayload 15-field codec round-trip failed");
+        assertEquals(0, buf.readableBytes(), "DiseaseSyncPayload left trailing bytes");
+
+        ArmlessSyncPayload armless = new ArmlessSyncPayload(List.of(7, 42, 1005));
+        ArmlessSyncPayload.CODEC.encode(buf, armless);
+        assertEquals(armless, ArmlessSyncPayload.CODEC.decode(buf), "ArmlessSyncPayload codec round-trip failed");
+        assertEquals(0, buf.readableBytes(), "ArmlessSyncPayload left trailing bytes");
+
+        StutterSyncPayload stutterPayload = new StutterSyncPayload(List.of(UUID.randomUUID(), UUID.randomUUID()));
+        StutterSyncPayload.CODEC.encode(buf, stutterPayload);
+        assertEquals(stutterPayload, StutterSyncPayload.CODEC.decode(buf), "StutterSyncPayload codec round-trip failed");
+        assertEquals(0, buf.readableBytes(), "StutterSyncPayload left trailing bytes");
+        buf.release();
+
+        DiseaseSyncPayload nullIds = new DiseaseSyncPayload(null, 0, 0, false, 95, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        assertTrue(nullIds.ids().isEmpty());
+        assertTrue(new ArmlessSyncPayload(null).ids().isEmpty());
     }
 
     @Test
@@ -480,7 +543,7 @@ public class ModLogicTest {
                     "Missing item texture: " + name);
         }
         String[] sounds = {
-                "glucometer_beep.ogg", "syringe_inject.ogg", "bandage_wrap1.ogg", "bandage_wrap2.ogg", "medicine_use.ogg",
+                "glucometer_beep.ogg", "glucometer_alarm.ogg", "syringe_inject.ogg", "bandage_wrap1.ogg", "bandage_wrap2.ogg", "medicine_use.ogg",
                 "nasal_spray.ogg", "inhaler_puff.ogg", "splint_apply1.ogg", "splint_apply2.ogg",
                 "bone_crack1.ogg", "bone_crack2.ogg"
         };
@@ -490,6 +553,14 @@ public class ModLogicTest {
         }
         String soundsJson = new String(ModLogicTest.class.getResourceAsStream("/assets/diseases/sounds.json").readAllBytes(), StandardCharsets.UTF_8);
         assertTrue(soundsJson.contains("\"bone_crack\""), "sounds.json must declare bone_crack");
+        assertTrue(soundsJson.contains("\"glucometer_alarm\""), "sounds.json must declare glucometer_alarm");
+        assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/items/medicine_tab_icon.json"));
+        assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/models/item/medicine_tab_icon.json"));
+        assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/textures/item/medicine_tab_icon.png"));
+        assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/particles/blood_drop.json"));
+        assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/textures/particle/blood_drop.png"));
+        assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/particles/cold_breath.json"));
+        assertNotNull(ModLogicTest.class.getResourceAsStream("/assets/diseases/textures/particle/cold_breath.png"));
         String[] recipes = {
                 "glucometer", "empty_syringe", "insulin_syringe_brown", "insulin_syringe_red",
                 "glucose_tablet", "bandage", "sedative",
@@ -527,8 +598,11 @@ public class ModLogicTest {
         assertFalse((boolean) hasActive.invoke(null, st));
         assertTrue(((JsonObject) encode.invoke(null, st)).isEmpty());
 
-        String[] fields = {"bandageTicks", "sedativeTicks", "allergyGuardTicks", "inhalerTicks", "splintTicks", "elixirTicks", "memoryTicks"};
-        int[] vals = {3600, 2400, 6000, 4800, 4800, 3600, 3600};
+        String[] fields = {
+                "bandageTicks", "sedativeTicks", "allergyGuardTicks", "inhalerTicks",
+                "splintTicks", "elixirTicks", "memoryTicks", "feverCoolTicks", "remissionTicks"
+        };
+        int[] vals = {3600, 2400, 6000, 4800, 4800, 3600, 3600, 1200, 600};
         for (int i = 0; i < fields.length; i++) {
             Field f = playerStateClass.getDeclaredField(fields[i]);
             f.setAccessible(true);
@@ -537,23 +611,28 @@ public class ModLogicTest {
 
         assertTrue((boolean) hasActive.invoke(null, st));
         JsonObject encoded = (JsonObject) encode.invoke(null, st);
-        assertEquals(7, encoded.size());
+        assertEquals(9, encoded.size());
 
         Object restored = ctor.newInstance();
-        decode.invoke(null, restored, encoded);
+        assertFalse((boolean) decode.invoke(null, restored, encoded));
         for (int i = 0; i < fields.length; i++) {
             Field f = playerStateClass.getDeclaredField(fields[i]);
             f.setAccessible(true);
             assertEquals(vals[i], f.getInt(restored), "Restored timer mismatch for " + fields[i]);
         }
 
-        JsonObject negative = new JsonObject();
-        negative.addProperty("bandage", -42);
+        JsonObject mixed = new JsonObject();
+        mixed.addProperty("bandage", -42);
+        mixed.addProperty("inhaler", "not-a-number");
+        mixed.addProperty("feverCool", 777);
         Object clamped = ctor.newInstance();
-        decode.invoke(null, clamped, negative);
+        assertTrue((boolean) decode.invoke(null, clamped, mixed), "Malformed timer entry must signal partial corruption");
         Field bandageField = playerStateClass.getDeclaredField("bandageTicks");
         bandageField.setAccessible(true);
+        Field feverCoolField = playerStateClass.getDeclaredField("feverCoolTicks");
+        feverCoolField.setAccessible(true);
         assertEquals(0, bandageField.getInt(clamped));
+        assertEquals(777, feverCoolField.getInt(clamped));
 
         // Verify AlexiaScrambler Creative/Spectator suppression flag without Minecraft singleton
         boolean prevActive = AlexiaScrambler.active;
@@ -608,8 +687,11 @@ public class ModLogicTest {
             assertTrue(enUs.has("item.diseases." + id + ".tooltip2"), "Missing tooltip2: " + id);
         }
 
-        // Verify no Cyrillic in en_us.json and safe TranslatableContents format placeholders in both files
+        // Verify no Cyrillic in en_us.json, no Latin homoglyphs inside Cyrillic words in ru_ru.json,
+        // and safe TranslatableContents format placeholders in both files
         Pattern cyrillic = Pattern.compile("[\\u0400-\\u04FF]");
+        Pattern latin = Pattern.compile("[A-Za-z]");
+        Pattern wordSplit = Pattern.compile("[^\\p{L}0-9]+");
         Pattern formatToken = Pattern.compile("%(?:(\\d+)\\$)?([A-Za-z%]|$)");
         Set<String> allKeys = new HashSet<>(enUs.keySet());
         for (String key : allKeys) {
@@ -618,6 +700,11 @@ public class ModLogicTest {
             assertFalse(enVal.isBlank(), "Blank en_us value for " + key);
             assertFalse(ruVal.isBlank(), "Blank ru_ru value for " + key);
             assertFalse(cyrillic.matcher(enVal).find(), "Cyrillic leaked into en_us for " + key + ": " + enVal);
+            for (String token : wordSplit.split(ruVal)) {
+                if (cyrillic.matcher(token).find() && latin.matcher(token).find()) {
+                    fail("Mixed Cyrillic+Latin homoglyph word in ru_ru key '" + key + "': '" + token + "'");
+                }
+            }
 
             List<Integer> enPlaceholders = extractPlaceholders(key, enVal, formatToken);
             List<Integer> ruPlaceholders = extractPlaceholders(key, ruVal, formatToken);
@@ -770,19 +857,28 @@ public class ModLogicTest {
             UUID validId = UUID.randomUUID();
             String partialJson = """
                     {
-                      "sinceReset": 100,
+                      "sinceReset": 999999,
                       "nextIn": 2000,
                       "players": {
                         "not-a-uuid": ["asthma"],
-                        "%s": ["limp"]
-                      }
+                        "%s": ["dwarfism", "gigantism", "diabetes"]
+                      },
+                      "diabetesSugar": { "%s": "bad-sugar" },
+                      "medicineTimers": { "%s": { "memory": 500, "splint": "bad-timer" } }
                     }
-                    """.formatted(validId);
+                    """.formatted(validId, validId, validId);
             Files.writeString(partialFile, partialJson, StandardCharsets.UTF_8);
             assertEquals(DiseaseManager.LoadStatus.PARTIAL_CORRUPT, DiseaseManager.loadFromFile(partialFile));
             assertEquals(1, states.size());
             assertTrue(states.containsKey(validId));
+            Field sinceResetField = DiseaseManager.class.getDeclaredField("sinceReset");
+            sinceResetField.setAccessible(true);
+            assertEquals(120000, sinceResetField.getInt(null), "sinceReset must clamp to RESET_TICKS");
             assertTrue(DiseaseManager.saveToFile(partialFile));
+            String partialSaved = Files.readString(partialFile, StandardCharsets.UTF_8);
+            assertTrue(partialSaved.contains("\"dwarfism\""), "Valid disease must survive partial corruption");
+            assertFalse(partialSaved.contains("\"gigantism\""), "Incompatible disease must be skipped");
+            assertTrue(partialSaved.contains("\"memory\":500"), "Valid sibling timer must survive bad timer field");
             try (Stream<Path> files = Files.list(partialDir)) {
                 assertTrue(files.anyMatch(p -> p.getFileName().toString().startsWith("diseases.json.corrupt-")),
                         "expected backup for partial corruption");
@@ -790,6 +886,54 @@ public class ModLogicTest {
         } finally {
             DiseaseManager.loadFromFile(dir.resolve("reset-clean.json"));
         }
+    }
+
+    @Test
+    public void testAllSixIncompatibilities() throws Exception {
+        Class<?> playerStateClass = null;
+        for (Class<?> c : DiseaseManager.class.getDeclaredClasses()) {
+            if (c.getSimpleName().equals("PlayerState")) {
+                playerStateClass = c;
+                break;
+            }
+        }
+        assertNotNull(playerStateClass);
+        var ctor = playerStateClass.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        Field diseasesField = playerStateClass.getDeclaredField("diseases");
+        diseasesField.setAccessible(true);
+        Method isCompatible = DiseaseManager.class.getDeclaredMethod("isCompatible", playerStateClass, Disease.class);
+        isCompatible.setAccessible(true);
+
+        Disease[][] pairs = {
+                {Disease.DWARFISM, Disease.GIGANTISM},
+                {Disease.ALEXIA, Disease.DYSLEXIA},
+                {Disease.MUTENESS, Disease.STUTTER},
+                {Disease.BLINDNESS, Disease.TUNNEL_VISION},
+                {Disease.BLINDNESS, Disease.NIGHT_BLINDNESS},
+                {Disease.ANEMIA, Disease.HEART_DISEASE}
+        };
+        for (Disease[] pair : pairs) {
+            Object stA = ctor.newInstance();
+            @SuppressWarnings("unchecked")
+            Set<Disease> setA = (Set<Disease>) diseasesField.get(stA);
+            setA.add(pair[0]);
+            assertFalse((boolean) isCompatible.invoke(null, stA, pair[1]),
+                    pair[0].id + " must conflict with " + pair[1].id);
+
+            Object stB = ctor.newInstance();
+            @SuppressWarnings("unchecked")
+            Set<Disease> setB = (Set<Disease>) diseasesField.get(stB);
+            setB.add(pair[1]);
+            assertFalse((boolean) isCompatible.invoke(null, stB, pair[0]),
+                    pair[1].id + " must conflict with " + pair[0].id);
+        }
+
+        Object ok = ctor.newInstance();
+        @SuppressWarnings("unchecked")
+        Set<Disease> setOk = (Set<Disease>) diseasesField.get(ok);
+        setOk.add(Disease.DIABETES);
+        assertTrue((boolean) isCompatible.invoke(null, ok, Disease.AMNESIA));
     }
 
     @Test
@@ -851,6 +995,27 @@ public class ModLogicTest {
         stepSugar.invoke(null, st, true, false, 50);
         assertEquals(100, fSugar.getInt(st), "Sprint drain should pull blood sugar down");
         assertEquals(-1, fTrend.getInt(st));
+
+        // Next idle second on steady wave must keep arrow -1 (no flicker) due to sugarTrendTicks = 2
+        stepSugar.invoke(null, st, false, false, 50);
+        assertEquals(-1, fTrend.getInt(st), "Trend arrow should hold across 2s sprint gap");
+
+        // Clamped at 0 and 250 must display neutral trend 0 instead of fake arrow
+        fSugar.setInt(st, 0);
+        fDriftTicks.setInt(st, 10);
+        fDrift.setInt(st, 0);
+        fTrendTicks.setInt(st, 0);
+        stepSugar.invoke(null, st, true, false, 50);
+        assertEquals(0, fSugar.getInt(st));
+        assertEquals(0, fTrend.getInt(st), "Clamped at 0 must report flat trend");
+
+        fSugar.setInt(st, 250);
+        fDrift.setInt(st, 1);
+        fDriftCd.setInt(st, 1);
+        fTrendTicks.setInt(st, 0);
+        stepSugar.invoke(null, st, false, false, 80);
+        assertEquals(250, fSugar.getInt(st));
+        assertEquals(0, fTrend.getInt(st), "Clamped at 250 must report flat trend");
     }
 
     @Test
@@ -913,6 +1078,83 @@ public class ModLogicTest {
         reset.invoke(null, List.of());
         assertEquals(0, seizure.getInt(null));
         assertEquals(2400, epCd.getInt(null));
+    }
+
+    @Test
+    public void testGlucometerAlarmAndHeartPulseLogic() throws Exception {
+        assertEquals(-1, DiseaseManager.glucometerAlarmKind(0));
+        assertEquals(-1, DiseaseManager.glucometerAlarmKind(54));
+        assertEquals(0, DiseaseManager.glucometerAlarmKind(55));
+        assertEquals(0, DiseaseManager.glucometerAlarmKind(100));
+        assertEquals(0, DiseaseManager.glucometerAlarmKind(179));
+        assertEquals(1, DiseaseManager.glucometerAlarmKind(180));
+        assertEquals(1, DiseaseManager.glucometerAlarmKind(250));
+
+        Method pulse = DiseasesClient.class.getDeclaredMethod("heartPulseForTick", boolean.class, float.class, int.class);
+        pulse.setAccessible(true);
+        assertEquals(0, pulse.invoke(null, false, 4.0f, 0));
+        assertEquals(0, pulse.invoke(null, true, 0.0f, 0));
+        assertEquals(-1, pulse.invoke(null, true, 12.0f, 0));
+        assertEquals(-1, pulse.invoke(null, true, 12.0f, 5));
+        assertEquals(0, pulse.invoke(null, true, 12.0f, 3));
+        assertEquals(-1, pulse.invoke(null, true, 6.0f, 22), "Low HP uses faster 22-tick pulse");
+        assertEquals(0, pulse.invoke(null, true, 12.0f, 22), "Normal HP uses 38-tick pulse");
+
+        Field offsetField = DiseasesClient.class.getDeclaredField("heartPulseOffset");
+        offsetField.setAccessible(true);
+        int prevOffset = offsetField.getInt(null);
+        try {
+            offsetField.setInt(null, -1);
+            assertEquals(199, DiseasesClient.heartTremorY(200));
+            offsetField.setInt(null, 0);
+            assertEquals(200, DiseasesClient.heartTremorY(200));
+        } finally {
+            offsetField.setInt(null, prevOffset);
+        }
+
+        // Verify annotations on new v1.6.1 / v1.6.2 mixins
+        Class<?> totemMixin = Class.forName("com.diseasemod.mixin.TotemRemissionMixin");
+        Inject totemInject = totemMixin.getDeclaredMethod(
+                "diseases$onTotemUsed",
+                net.minecraft.world.damagesource.DamageSource.class,
+                org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable.class)
+                .getAnnotation(Inject.class);
+        assertNotNull(totemInject);
+        assertEquals("checkTotemDeathProtection", totemInject.method()[0]);
+        assertEquals("RETURN", totemInject.at()[0].value());
+
+        Class<?> heartMixin = Class.forName("com.diseasemod.client.mixin.HeartTremorMixin");
+        ModifyVariable heartMod = heartMixin.getDeclaredMethod("diseases$jitterHeartY", int.class)
+                .getAnnotation(ModifyVariable.class);
+        assertNotNull(heartMod);
+        assertEquals("renderHeart", heartMod.method()[0]);
+        assertEquals(1, heartMod.ordinal());
+        assertTrue(heartMod.argsOnly());
+
+        assertNotNull(Class.forName("com.diseasemod.mixin.MuteMsgCommandMixin")
+                .getDeclaredMethod("diseases$blockMutedMsg",
+                        net.minecraft.commands.CommandSourceStack.class,
+                        java.util.Collection.class,
+                        net.minecraft.network.chat.PlayerChatMessage.class,
+                        org.spongepowered.asm.mixin.injection.callback.CallbackInfo.class)
+                .getAnnotation(Inject.class));
+        assertNotNull(Class.forName("com.diseasemod.mixin.MuteTeamMsgCommandMixin")
+                .getDeclaredMethod("diseases$blockMutedTeamMsg",
+                        net.minecraft.commands.CommandSourceStack.class,
+                        net.minecraft.world.entity.Entity.class,
+                        net.minecraft.world.scores.PlayerTeam.class,
+                        java.util.List.class,
+                        net.minecraft.network.chat.PlayerChatMessage.class,
+                        org.spongepowered.asm.mixin.injection.callback.CallbackInfo.class)
+                .getAnnotation(Inject.class));
+
+        // Guard against accidentally dropping registerCommands() from DiseaseManager.init()
+        String dmSource = Files.readString(Path.of("src/main/java/com/diseasemod/DiseaseManager.java"), StandardCharsets.UTF_8);
+        int initIdx = dmSource.indexOf("public static void init()");
+        int tickIdx = dmSource.indexOf("private static void tick(", initIdx);
+        assertTrue(initIdx >= 0 && tickIdx > initIdx, "Could not locate DiseaseManager.init()");
+        String initBody = dmSource.substring(initIdx, tickIdx);
+        assertTrue(initBody.contains("registerCommands();"), "DiseaseManager.init() must call registerCommands()");
     }
 
     private static List<Integer> extractPlaceholders(String key, String val, Pattern formatToken) {

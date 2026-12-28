@@ -27,8 +27,13 @@ public record DiseaseSyncPayload(
         int splintTicks,
         int elixirTicks,
         int memoryTicks,
-        int feverCoolTicks
+        int feverCoolTicks,
+        int remissionTicks
 ) implements CustomPacketPayload {
+    public DiseaseSyncPayload {
+        ids = ids == null ? List.of() : List.copyOf(ids);
+    }
+
     public static final Identifier PAYLOAD_ID = Identifier.fromNamespaceAndPath(Diseases.MOD_ID, "sync");
     public static final CustomPacketPayload.Type<DiseaseSyncPayload> ID = new CustomPacketPayload.Type<>(PAYLOAD_ID);
     private static final StreamCodec<ByteBuf, List<String>> IDS_CODEC =
@@ -50,6 +55,7 @@ public record DiseaseSyncPayload(
                 buf.writeVarInt(payload.elixirTicks());
                 buf.writeVarInt(payload.memoryTicks());
                 buf.writeVarInt(payload.feverCoolTicks());
+                buf.writeVarInt(payload.remissionTicks());
             },
             buf -> new DiseaseSyncPayload(
                     IDS_CODEC.decode(buf),
@@ -58,6 +64,7 @@ public record DiseaseSyncPayload(
                     buf.readBoolean(),
                     buf.readVarInt(),
                     buf.readInt(),
+                    buf.readVarInt(),
                     buf.readVarInt(),
                     buf.readVarInt(),
                     buf.readVarInt(),

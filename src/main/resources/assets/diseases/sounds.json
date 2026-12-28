@@ -19,6 +19,12 @@
       "diseases:glucometer_beep"
     ]
   },
+  "glucometer_alarm": {
+    "subtitle": "subtitles.diseases.glucometer_alarm",
+    "sounds": [
+      "diseases:glucometer_alarm"
+    ]
+  },
   "syringe_inject": {
     "subtitle": "subtitles.diseases.syringe_inject",
     "sounds": [

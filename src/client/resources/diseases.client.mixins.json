@@ -12,7 +12,8 @@
     "DebugScreenOverlayMixin",
     "CompassAngleStateMixin",
     "MapRendererMixin",
-    "ClientWaypointManagerMixin"
+    "ClientWaypointManagerMixin",
+    "HeartTremorMixin"
   ],
   "injectors": {
     "defaultRequire": 1

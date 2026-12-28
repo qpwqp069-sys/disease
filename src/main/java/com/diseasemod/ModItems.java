@@ -125,7 +125,12 @@ public final class ModItems {
         Registry.register(BuiltInRegistries.CREATIVE_MODE_TAB, MEDICINE_TAB_KEY,
                 FabricItemGroup.builder()
                         .title(Component.translatable("itemGroup.diseases.medicine"))
-                        .icon(() -> new ItemStack(GLUCOMETER))
+                        .icon(() -> {
+                            ItemStack icon = new ItemStack(Items.PAPER);
+                            icon.set(DataComponents.ITEM_MODEL,
+                                    Identifier.fromNamespaceAndPath(Diseases.MOD_ID, "medicine_tab_icon"));
+                            return icon;
+                        })
                         .displayItems((params, output) -> {
                             output.accept(GLUCOMETER);
                             output.accept(EMPTY_SYRINGE);

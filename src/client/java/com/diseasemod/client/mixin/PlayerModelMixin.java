@@ -28,8 +28,8 @@ public class PlayerModelMixin {
             model.leftSleeve.visible = false;
             this.diseases$hidden = true;
         } else if (this.diseases$hidden) {
-            model.leftArm.visible = true;
-            model.leftSleeve.visible = state.showLeftSleeve;
+            model.leftArm.visible = !state.isSpectator;
+            model.leftSleeve.visible = !state.isSpectator && state.showLeftSleeve;
             this.diseases$hidden = false;
         }
     }
